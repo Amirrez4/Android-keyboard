@@ -41,7 +41,7 @@ object KeyboardLayouts {
         listOf(
             KeySpec("۱۲۳", type = KeyType.SYMBOLS, weight = 1.4f),
             KeySpec("🌐", type = KeyType.LANG, weight = 1.1f),
-            KeySpec("‌", output = "‌", type = KeyType.ZWNJ, weight = 1.0f),
+            KeySpec("‌", output = "\u200C", type = KeyType.ZWNJ, weight = 1.0f),
             KeySpec("فاصله", output = " ", type = KeyType.SPACE, weight = 3.8f),
             KeySpec("،", output = "،", weight = 1.0f),
             KeySpec(".", output = ".", weight = 1.0f),
@@ -91,10 +91,10 @@ object KeyboardLayouts {
 
     private val symbols1Rows: List<List<KeySpec>> = listOf(
         listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0").map { KeySpec(it) },
-        listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/").map { KeySpec(it) },
+        listOf("@", "#", "\$", "_", "&", "-", "+", "(", ")", "/").map { KeySpec(it) },
         buildList {
-            add(KeySpec("=\<", type = KeyType.SHIFT, weight = 1.5f))
-            listOf("*", """, "'", ":", ";", "!", "?").forEach { add(KeySpec(it)) }
+            add(KeySpec("=\\<", type = KeyType.SHIFT, weight = 1.5f))
+            listOf("*", "\"", "'", ":", ";", "!", "?").forEach { add(KeySpec(it)) }
             add(KeySpec("⌫", type = KeyType.BACKSPACE, weight = 1.5f))
         },
         listOf(
@@ -112,7 +112,7 @@ object KeyboardLayouts {
         listOf("~", "`", "|", "•", "√", "π", "÷", "×", "{", "}").map { KeySpec(it) },
         buildList {
             add(KeySpec("123", type = KeyType.SHIFT, weight = 1.5f))
-            listOf("=", "\", "[", "]", "<", ">", "%").forEach { add(KeySpec(it)) }
+            listOf("=", "\\", "[", "]", "<", ">", "%").forEach { add(KeySpec(it)) }
             add(KeySpec("⌫", type = KeyType.BACKSPACE, weight = 1.5f))
         },
         symbols1Rows.last()
