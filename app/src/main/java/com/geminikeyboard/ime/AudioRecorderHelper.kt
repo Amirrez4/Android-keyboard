@@ -15,8 +15,8 @@ import java.nio.ByteOrder
 import kotlin.math.sqrt
 
 /**
- * Records 16kHz 16-bit mono PCM audio and wraps it as a standard WAV byte array
- * for direct inline_data upload to the Gemini API.
+ * Records 16kHz 16-bit mono PCM audio and wraps it as WAV.
+ * Supports both single-shot recording and live VAD-aware chunked streaming.
  */
 class AudioRecorderHelper {
 
@@ -31,6 +31,7 @@ class AudioRecorderHelper {
     @SuppressLint("MissingPermission")
     fun start(
         scope: CoroutineScope,
+        liveChunkCallback: ((ByteArray) -> Unit)? = null,
         onAmplitude: (Int) -> Unit = {},
         onError: (String) -> Unit = {}
     ): Boolean {
@@ -62,20 +63,56 @@ class AudioRecorderHelper {
             return false
         }
 
-        pcmStream.reset()
+        synchronized(pcmStream) { pcmStream.reset() }
         audioRecord = recorder
         isRecording = true
         recorder.startRecording()
 
         recordingJob = scope.launch(Dispatchers.IO) {
             val buffer = ByteArray(bufferSize)
+            var speechDetectedInChunk = false
+            var silenceMs = 0L
+            var chunkStartMs = System.currentTimeMillis()
+            val bytesPerMs = (SAMPLE_RATE * CHANNELS * (BITS_PER_SAMPLE / 8)) / 1000.0
+
             while (isActive && isRecording) {
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read > 0) {
+                    val rms = computeRms(buffer, read)
+                    onAmplitude(rms)
+
                     synchronized(pcmStream) {
                         pcmStream.write(buffer, 0, read)
                     }
-                    onAmplitude(computeRms(buffer, read))
+
+                    if (liveChunkCallback != null) {
+                        val frameMs = (read / bytesPerMs).toLong()
+                        if (rms >= SPEECH_RMS_THRESHOLD) {
+                            speechDetectedInChunk = true
+                            silenceMs = 0L
+                        } else if (speechDetectedInChunk) {
+                            silenceMs += frameMs
+                        }
+
+                        val elapsedMs = System.currentTimeMillis() - chunkStartMs
+                        val shouldFlush =
+                            (speechDetectedInChunk && silenceMs >= PAUSE_FLUSH_MS && elapsedMs >= MIN_CHUNK_MS) ||
+                                (speechDetectedInChunk && elapsedMs >= MAX_LIVE_CHUNK_MS)
+
+                        if (shouldFlush) {
+                            val chunkPcm = synchronized(pcmStream) {
+                                val bytes = pcmStream.toByteArray()
+                                pcmStream.reset()
+                                bytes
+                            }
+                            speechDetectedInChunk = false
+                            silenceMs = 0L
+                            chunkStartMs = System.currentTimeMillis()
+                            if (chunkPcm.size > 3200) {
+                                liveChunkCallback(wrapPcmAsWav(chunkPcm))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -87,19 +124,16 @@ class AudioRecorderHelper {
         recordingJob?.cancel()
         recordingJob = null
 
-        try {
-            audioRecord?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            audioRecord?.release()
-        } catch (_: Exception) {
-        }
+        try { audioRecord?.stop() } catch (_: Exception) {}
+        try { audioRecord?.release() } catch (_: Exception) {}
         audioRecord = null
 
-        val pcmData = synchronized(pcmStream) { pcmStream.toByteArray() }
-        pcmStream.reset()
-        if (pcmData.isEmpty()) return ByteArray(0)
+        val pcmData = synchronized(pcmStream) {
+            val bytes = pcmStream.toByteArray()
+            pcmStream.reset()
+            bytes
+        }
+        if (pcmData.size < 1600) return ByteArray(0)
         return wrapPcmAsWav(pcmData)
     }
 
@@ -107,14 +141,8 @@ class AudioRecorderHelper {
         isRecording = false
         recordingJob?.cancel()
         recordingJob = null
-        try {
-            audioRecord?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            audioRecord?.release()
-        } catch (_: Exception) {
-        }
+        try { audioRecord?.stop() } catch (_: Exception) {}
+        try { audioRecord?.release() } catch (_: Exception) {}
         audioRecord = null
         synchronized(pcmStream) { pcmStream.reset() }
     }
@@ -141,8 +169,8 @@ class AudioRecorderHelper {
         header.putInt(totalDataLen)
         header.put("WAVE".toByteArray(Charsets.US_ASCII))
         header.put("fmt ".toByteArray(Charsets.US_ASCII))
-        header.putInt(16) // PCM subchunk size
-        header.putShort(1.toShort()) // AudioFormat = PCM
+        header.putInt(16)
+        header.putShort(1.toShort())
         header.putShort(CHANNELS.toShort())
         header.putInt(SAMPLE_RATE)
         header.putInt(byteRate)
@@ -163,5 +191,9 @@ class AudioRecorderHelper {
         private const val BITS_PER_SAMPLE = 16
         private const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         private const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
+        private const val SPEECH_RMS_THRESHOLD = 450
+        private const val PAUSE_FLUSH_MS = 850L
+        private const val MIN_CHUNK_MS = 1200L
+        private const val MAX_LIVE_CHUNK_MS = 5000L
     }
 }

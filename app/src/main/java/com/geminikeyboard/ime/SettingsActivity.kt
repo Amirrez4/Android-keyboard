@@ -4,25 +4,32 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,28 +40,26 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var prefs: PrefsManager
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-
     private lateinit var micStatusLabel: TextView
-    private lateinit var apiKeyInput: EditText
-    private lateinit var modelInput: EditText
-    private lateinit var baseUrlInput: EditText
-    private lateinit var customPromptInput: EditText
+    private lateinit var apiKeyInput: TextInputEditText
+    private lateinit var modelInput: TextInputEditText
+    private lateinit var baseUrlInput: TextInputEditText
+    private lateinit var customPromptInput: TextInputEditText
     private lateinit var testResultLabel: TextView
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         updateMicStatus()
-        Toast.makeText(
-            this,
-            if (granted) "مجوز میکروفون تایید شد." else "مجوز میکروفون رد شد.",
-            Toast.LENGTH_SHORT
-        ).show()
+        Toast.makeText(this, if (granted) "مجوز میکروفون تایید شد." else "مجوز میکروفون رد شد.", Toast.LENGTH_SHORT).show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = PrefsManager(this)
+        window.statusBarColor = Color.rgb(12, 16, 27)
+        window.navigationBarColor = Color.rgb(12, 16, 27)
+        window.decorView.systemUiVisibility = 0
         setContentView(buildUi())
         updateMicStatus()
     }
@@ -65,201 +70,381 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun buildUi(): View {
-        val scroll = ScrollView(this)
-        val container = LinearLayout(this).apply {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(CANVAS)
+            isFillViewport = true
+            clipToPadding = false
+        }
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(20), dp(24), dp(20), dp(36))
+            setPadding(dp(18), dp(18), dp(18), dp(32))
         }
 
-        container.addView(titleText("تنظیمات کیبورد صوتی Gemini"))
-        container.addView(subtitleText("تبدیل گفتار به متن فارسی و انگلیسی با API گوگل استودیو"))
+        // Hero
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(22), dp(24), dp(22), dp(22))
+            background = roundedGradient(intArrayOf(Color.rgb(32, 54, 105), Color.rgb(75, 58, 150)), 26)
+        }
+        val brandRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val logo = TextView(this).apply {
+            text = "✦"
+            textSize = 25f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = rounded(Color.WHITE, 16, 38)
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(12) }
+        }
+        brandRow.addView(logo)
+        val brandText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        brandText.addView(text("GEMINI KEYBOARD", 11, Color.rgb(208, 218, 255), true))
+        brandText.addView(text("تنظیمات هوشمند", 22, Color.WHITE, true))
+        brandRow.addView(brandText)
+        hero.addView(brandRow)
+        hero.addView(text("تجربه تایپ فارسی و انگلیسی، با قدرت Gemini", 13, Color.rgb(228, 232, 255), false).apply {
+            setPadding(0, dp(18), 0, dp(12))
+        })
+        hero.addView(text("نسخه ۲.۰  •  صوت، تصویر و تایپ هوشمند", 11, Color.rgb(208, 218, 255), false))
+        content.addView(hero, matchWrap().apply { bottomMargin = dp(22) })
 
-        // Step 1: Microphone Permission
-        container.addView(sectionHeader("۱. مجوز میکروفون و فعال‌سازی کیبورد"))
-        micStatusLabel = subtitleText("")
-        container.addView(micStatusLabel)
-
-        container.addView(actionButton("اعطای مجوز میکروفون") {
+        // Activation
+        section(content, "شروع به کار", "01", "مجوزها و فعال‌سازی کیبورد")
+        val permissionCard = card()
+        val permissionBody = column()
+        val permissionHeader = row()
+        permissionHeader.addView(text("دسترسی میکروفون", 15, INK, true), LinearLayout.LayoutParams(0, dp(28), 1f))
+        permissionHeader.addView(statusPill())
+        permissionBody.addView(permissionHeader)
+        micStatusLabel = text("", 12, MUTED, false).apply { setPadding(0, dp(6), 0, dp(12)) }
+        permissionBody.addView(micStatusLabel)
+        permissionBody.addView(primaryButton("فعال‌سازی میکروفون", "🎙") {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         })
-        container.addView(actionButton("فعال‌سازی کیبورد در تنظیمات اندروید") {
+        permissionBody.addView(secondaryButton("باز کردن تنظیمات کیبورد اندروید", "⌨") {
             startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
         })
-        container.addView(actionButton("انتخاب Gemini Keyboard به عنوان کیبورد فعال") {
+        permissionBody.addView(secondaryButton("انتخاب Gemini Keyboard", "✓") {
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.showInputMethodPicker()
         })
+        permissionBody.addView(secondaryButton("ابزار استخراج متن از تصویر", "▧") {
+            startActivity(Intent(this, OcrActivity::class.java))
+        })
+        permissionCard.addView(permissionBody)
+        content.addView(permissionCard)
 
-        // Step 2: Google AI Studio API Key
-        container.addView(sectionHeader("۲. کلید API گوگل استودیو"))
-        apiKeyInput = EditText(this).apply {
-            hint = "AIza..."
-            setText(prefs.apiKey)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        container.addView(apiKeyInput)
-
-        container.addView(actionButton("دریافت کلید API از Google AI Studio") {
+        // API
+        section(content, "اتصال هوش مصنوعی", "02", "پیکربندی Gemini API")
+        val apiCard = card()
+        val apiBody = column()
+        apiBody.addView(fieldLabel("کلید API گوگل"))
+        apiKeyInput = inputField("کلید API را وارد کنید", prefs.apiKey, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        apiBody.addView(apiKeyInput.parent as View)
+        apiBody.addView(text("کلید شما فقط برای اتصال این برنامه به سرویس Gemini استفاده می‌شود.", 11, MUTED, false).apply {
+            setPadding(0, dp(4), 0, dp(12))
+        })
+        apiBody.addView(secondaryButton("دریافت کلید از Google AI Studio", "↗") {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
         })
+        apiCard.addView(apiBody)
+        content.addView(apiCard)
 
-        // Step 3: Model Selection
-        container.addView(sectionHeader("۳. انتخاب مدل Gemini"))
-        val modelSpinner = Spinner(this)
+        // Model
+        val modelCard = card()
+        val modelBody = column()
+        modelBody.addView(fieldLabel("مدل مورد استفاده"))
         val presets = PrefsManager.RECOMMENDED_MODELS + "مدل دلخواه..."
-        modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, presets)
-        val currentIdx = PrefsManager.RECOMMENDED_MODELS.indexOf(prefs.modelId)
-        modelSpinner.setSelection(if (currentIdx >= 0) currentIdx else presets.lastIndex)
-        container.addView(modelSpinner)
-
-        modelInput = EditText(this).apply {
-            hint = "نام مدل (مثلاً gemini-3.5-flash-lite)"
-            setText(prefs.modelId)
+        val modelSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, presets).also {
+                it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            background = rounded(SURFACE_ALT, 12, 0)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            val currentIdx = PrefsManager.RECOMMENDED_MODELS.indexOf(prefs.modelId)
+            setSelection(if (currentIdx >= 0) currentIdx else presets.lastIndex)
         }
-        container.addView(modelInput)
-
+        modelBody.addView(modelSpinner, matchWrap().apply { bottomMargin = dp(12) })
+        modelInput = inputField("شناسه مدل، مانند gemini-...", prefs.modelId)
+        modelBody.addView(modelInput.parent as View)
         modelSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (pos < PrefsManager.RECOMMENDED_MODELS.size) {
-                    modelInput.setText(PrefsManager.RECOMMENDED_MODELS[pos])
-                }
+                if (pos < PrefsManager.RECOMMENDED_MODELS.size) modelInput.setText(PrefsManager.RECOMMENDED_MODELS[pos])
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
+        modelCard.addView(modelBody)
+        content.addView(modelCard)
 
-        // Step 4: Transcription Mode
-        container.addView(sectionHeader("۴. حالت تبدیل گفتار به متن"))
-        val modeLabels = listOf(
-            "هوشمند (اصلاح نگارش و نیم‌فاصله)",
-            "دقیق (کلمه‌به‌کلمه)",
-            "ترجمه همزمان به انگلیسی",
-            "پرامپت دلخواه"
-        )
-        val modeKeys = listOf(
-            PrefsManager.MODE_SMART,
-            PrefsManager.MODE_VERBATIM,
-            PrefsManager.MODE_TRANSLATE_EN,
-            PrefsManager.MODE_CUSTOM
-        )
+        // Voice mode
+        section(content, "تجربه تایپ صوتی", "03", "انتخاب رفتار پیش‌فرض دستیار")
+        val voiceCard = card()
+        val voiceBody = column()
+        voiceBody.addView(fieldLabel("مود پیش‌فرض"))
+        val modes = AiVoiceMode.entries
         val modeSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, modeLabels)
-            setSelection(modeKeys.indexOf(prefs.promptMode).coerceAtLeast(0))
+            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item,
+                modes.map { "${it.shortLabel}  —  ${it.fullLabel}" })
+            background = rounded(SURFACE_ALT, 12, 0)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            setSelection(modes.indexOf(prefs.voiceMode).coerceAtLeast(0))
         }
-        container.addView(modeSpinner)
-
-        customPromptInput = EditText(this).apply {
-            hint = "پرامپت دلخواه برای Gemini..."
-            setText(prefs.customPrompt)
-            visibility = if (prefs.promptMode == PrefsManager.MODE_CUSTOM) View.VISIBLE else View.GONE
-        }
-        container.addView(customPromptInput)
-
+        voiceBody.addView(modeSpinner, matchWrap().apply { bottomMargin = dp(12) })
+        customPromptInput = inputField("دستور دلخواه خود را بنویسید...", prefs.customPrompt)
+        customPromptInput.minLines = 3
+        customPromptInput.maxLines = 5
+        customPromptInput.gravity = Gravity.TOP or Gravity.START
+        customPromptInput.parent.let { (it as? View)?.visibility = if (prefs.voiceMode == AiVoiceMode.CUSTOM) View.VISIBLE else View.GONE }
+        voiceBody.addView(customPromptInput.parent as View)
         modeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                val selectedKey = modeKeys[pos]
-                prefs.promptMode = selectedKey
-                customPromptInput.visibility =
-                    if (selectedKey == PrefsManager.MODE_CUSTOM) View.VISIBLE else View.GONE
+                val chosen = modes[pos]
+                prefs.voiceMode = chosen
+                (customPromptInput.parent as View).visibility = if (chosen == AiVoiceMode.CUSTOM) View.VISIBLE else View.GONE
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
+        voiceCard.addView(voiceBody)
+        content.addView(voiceCard)
 
-        // Step 5: Voice-only & Behavior Switches
-        container.addView(sectionHeader("۵. نحوه کارکرد کیبورد"))
-        val voiceOnlySwitch = Switch(this).apply {
-            text = "حالت فقط صوتی (استفاده کنار کیبورد دیفالت گوشی)"
-            isChecked = prefs.voiceOnlyMode
-            setOnCheckedChangeListener { _, checked -> prefs.voiceOnlyMode = checked }
-        }
-        container.addView(voiceOnlySwitch)
+        // Behavior
+        section(content, "شخصی‌سازی", "04", "رفتار و قابلیت‌های کیبورد")
+        val behaviorCard = card()
+        val behaviorBody = column()
+        behaviorBody.addView(switchRow("اینتر در چت فقط خط جدید بزند", "از ارسال ناخواسته پیام جلوگیری می‌کند", prefs.enterAlwaysNewlineInChats) { prefs.enterAlwaysNewlineInChats = it })
+        behaviorBody.addView(divider())
+        behaviorBody.addView(switchRow("تایپ با کشیدن انگشت", "نوشتن کلمات با حرکت روی حروف", prefs.gestureTypingEnabled) { prefs.gestureTypingEnabled = it })
+        behaviorBody.addView(divider())
+        behaviorBody.addView(switchRow("حالت فقط صوتی", "استفاده در کنار کیبورد پیش‌فرض گوشی", prefs.voiceOnlyMode) { prefs.voiceOnlyMode = it })
+        behaviorBody.addView(divider())
+        behaviorBody.addView(switchRow("بازگشت خودکار به کیبورد قبلی", "پس از پایان تایپ صوتی", prefs.autoSwitchBackAfterVoice) { prefs.autoSwitchBackAfterVoice = it })
+        behaviorBody.addView(divider())
+        behaviorBody.addView(switchRow("بازخورد لرزشی کلیدها", "لرزش ملایم هنگام لمس", prefs.hapticFeedback) { prefs.hapticFeedback = it })
+        behaviorCard.addView(behaviorBody)
+        content.addView(behaviorCard)
 
-        val autoBackSwitch = Switch(this).apply {
-            text = "بازگشت خودکار به کیبورد قبلی بعد از تایپ صوتی"
-            isChecked = prefs.autoSwitchBackAfterVoice
-            setOnCheckedChangeListener { _, checked -> prefs.autoSwitchBackAfterVoice = checked }
-        }
-        container.addView(autoBackSwitch)
+        // Proxy
+        section(content, "اتصال پیشرفته", "05", "آدرس پایه API")
+        val proxyCard = card()
+        val proxyBody = column()
+        proxyBody.addView(text("در صورت استفاده از پراکسی یا درگاه واسط، آدرس پایه را اینجا وارد کنید.", 12, MUTED, false))
+        baseUrlInput = inputField("آدرس پایه API", prefs.baseUrl)
+        proxyBody.addView(baseUrlInput.parent as View)
+        proxyCard.addView(proxyBody)
+        content.addView(proxyCard)
 
-        val hapticSwitch = Switch(this).apply {
-            text = "لرزش ملایم هنگام لمس کلیدها"
-            isChecked = prefs.hapticFeedback
-            setOnCheckedChangeListener { _, checked -> prefs.hapticFeedback = checked }
-        }
-        container.addView(hapticSwitch)
-
-        // Step 6: Optional Base URL / Proxy
-        container.addView(sectionHeader("۶. آدرس پایه API (اختیاری برای پروکسی)"))
-        baseUrlInput = EditText(this).apply {
-            hint = PrefsManager.DEFAULT_BASE_URL
-            setText(prefs.baseUrl)
-        }
-        container.addView(baseUrlInput)
-
-        // Save & Test buttons
-        container.addView(actionButton("ذخیره تنظیمات") {
+        // Save / test
+        val actions = card().apply { setCardBackgroundColor(Color.rgb(24, 31, 49)) }
+        val actionBody = column()
+        actionBody.addView(text("همه‌چیز آماده است؟", 18, Color.WHITE, true))
+        actionBody.addView(text("تغییرات را ذخیره کنید یا اتصال به Gemini را بررسی کنید.", 12, Color.rgb(190, 201, 224), false).apply {
+            setPadding(0, dp(5), 0, dp(14))
+        })
+        actionBody.addView(primaryButton("ذخیره تنظیمات", "✓") {
             saveInputs()
             Toast.makeText(this, "تنظیمات ذخیره شد.", Toast.LENGTH_SHORT).show()
         })
-
-        testResultLabel = subtitleText("")
-        container.addView(actionButton("تست اتصال به Gemini API") {
+        actionBody.addView(secondaryButton("تست اتصال به Gemini", "⌁") {
             saveInputs()
-            testResultLabel.text = "در حال تست اتصال..."
+            testResultLabel.text = "در حال بررسی اتصال..."
+            testResultLabel.visibility = View.VISIBLE
             uiScope.launch {
                 val res = GeminiApiClient.testConnection(prefs.apiKey, prefs.modelId, prefs.baseUrl)
                 testResultLabel.text = when (res) {
-                    is TranscriptionResult.Success -> "✅ اتصال برقرار است! پاسخ مدل: ${res.text}"
-                    is TranscriptionResult.Error -> "❌ ${res.message}"
+                    is TranscriptionResult.Success -> "اتصال برقرار است\n${res.text}"
+                    is TranscriptionResult.Error -> "خطا در اتصال\n${res.message}"
                 }
+                testResultLabel.setTextColor(if (res is TranscriptionResult.Success) Color.rgb(124, 230, 177) else Color.rgb(255, 157, 157))
             }
         })
-        container.addView(testResultLabel)
+        testResultLabel = text("", 12, Color.WHITE, false).apply {
+            visibility = View.GONE
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = rounded(Color.rgb(34, 43, 62), 12, 0)
+        }
+        actionBody.addView(testResultLabel, matchWrap().apply { topMargin = dp(10) })
+        actions.addView(actionBody)
+        content.addView(actions, matchWrap().apply { topMargin = dp(18) })
 
-        scroll.addView(container)
+        content.addView(text("ساخته‌شده برای تایپ روان‌تر ✦", 11, MUTED, false).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(22), 0, 0)
+        })
+        scroll.addView(content)
         return scroll
     }
 
+    private fun section(parent: LinearLayout, eyebrow: String, number: String, title: String) {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(2), dp(20), dp(2), dp(10))
+        }
+        val top = row()
+        top.addView(text(number, 11, ACCENT, true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(ACCENT_SOFT, 9, 0)
+        }, LinearLayout.LayoutParams(dp(34), dp(26)).apply { marginStart = dp(8) })
+        top.addView(text(eyebrow.uppercase(), 10, MUTED, true).apply { gravity = Gravity.CENTER_VERTICAL })
+        wrap.addView(top)
+        wrap.addView(text(title, 18, INK, true).apply { setPadding(0, dp(5), 0, 0) })
+        parent.addView(wrap)
+    }
+
+    private fun card(): MaterialCardView = MaterialCardView(this).apply {
+        radius = dp(20).toFloat()
+        cardElevation = dp(1).toFloat()
+        setCardBackgroundColor(SURFACE)
+        strokeWidth = dp(1)
+        setStrokeColor(BORDER)
+        useCompatPadding = false
+        layoutParams = matchWrap().apply { bottomMargin = dp(10) }
+    }
+
+    private fun column() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+    }
+
+    private fun row() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
+    }
+
+    private fun fieldLabel(value: String) = text(value, 13, INK, true).apply {
+        setPadding(0, 0, 0, dp(7))
+    }
+
+    private fun inputField(hintText: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT): TextInputEditText {
+        val layout = TextInputLayout(this).apply {
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            boxCornerRadiusTopStart = dp(13).toFloat()
+            boxCornerRadiusTopEnd = dp(13).toFloat()
+            boxCornerRadiusBottomStart = dp(13).toFloat()
+            boxCornerRadiusBottomEnd = dp(13).toFloat()
+            boxStrokeColor = ACCENT
+            setBoxBackgroundColor(SURFACE)
+            hint = hintText
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutParams = matchWrap().apply { bottomMargin = dp(8) }
+        }
+        val edit = TextInputEditText(this).apply {
+            setText(value)
+            inputType = type
+            textSize = 14f
+            setTextColor(INK)
+            setHintTextColor(MUTED)
+            setPadding(dp(12), dp(14), dp(12), dp(14))
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+        }
+        layout.addView(edit)
+        return edit
+    }
+
+    private fun switchRow(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit): View {
+        val wrap = row().apply { setPadding(0, dp(9), 0, dp(9)) }
+        val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        labels.addView(text(title, 13, INK, true))
+        labels.addView(text(description, 10, MUTED, false).apply { setPadding(0, dp(3), 0, 0) })
+        wrap.addView(labels, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        wrap.addView(MaterialSwitch(this).apply {
+            isChecked = checked
+            setOnCheckedChangeListener { _, value -> onChange(value) }
+        })
+        return wrap
+    }
+
+    private fun statusPill() = TextView(this).apply {
+        text = "وضعیت"
+        textSize = 10f
+        setTextColor(ACCENT)
+        gravity = Gravity.CENTER
+        setPadding(dp(10), dp(5), dp(10), dp(5))
+        background = rounded(ACCENT_SOFT, 30, 0)
+    }
+
+    private fun primaryButton(label: String, symbol: String, onClick: () -> Unit) =
+        MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "$symbol   $label"
+            textSize = 13f
+            isAllCaps = false
+            cornerRadius = dp(13)
+            setTextColor(Color.WHITE)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+            strokeWidth = 0
+            minHeight = dp(50)
+            setOnClickListener { onClick() }
+            layoutParams = matchWrap().apply { bottomMargin = dp(8) }
+        }
+
+    private fun secondaryButton(label: String, symbol: String, onClick: () -> Unit) =
+        MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "$symbol   $label"
+            textSize = 12f
+            isAllCaps = false
+            cornerRadius = dp(13)
+            setTextColor(INK)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(SURFACE_ALT)
+            strokeWidth = 0
+            minHeight = dp(46)
+            setOnClickListener { onClick() }
+            layoutParams = matchWrap().apply { bottomMargin = dp(7) }
+        }
+
+    private fun divider() = View(this).apply {
+        setBackgroundColor(BORDER)
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
+    }
+
+    private fun text(value: String, size: Int, color: Int, bold: Boolean) = TextView(this).apply {
+        text = value
+        textSize = size.toFloat()
+        setTextColor(color)
+        if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        gravity = Gravity.CENTER_VERTICAL
+        includeFontPadding = true
+    }
+
+    private fun rounded(color: Int, radius: Int, stroke: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+        if (stroke > 0) setStroke(dp(1), stroke)
+    }
+
+    private fun roundedGradient(colors: IntArray, radius: Int) = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR, colors
+    ).apply { cornerRadius = dp(radius).toFloat() }
+
+    private fun matchWrap() = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+    )
+
     private fun saveInputs() {
-        prefs.apiKey = apiKeyInput.text.toString()
-        prefs.modelId = modelInput.text.toString()
-        prefs.baseUrl = baseUrlInput.text.toString()
-        prefs.customPrompt = customPromptInput.text.toString()
+        prefs.apiKey = apiKeyInput.text?.toString().orEmpty()
+        prefs.modelId = modelInput.text?.toString().orEmpty()
+        prefs.baseUrl = baseUrlInput.text?.toString().orEmpty()
+        prefs.customPrompt = customPromptInput.text?.toString().orEmpty()
     }
 
     private fun updateMicStatus() {
-        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        micStatusLabel.text = if (granted) {
-            "وضعیت مجوز میکروفون: ✅ فعال"
-        } else {
-            "وضعیت مجوز میکروفون: ❌ غیرفعال (برای تایپ صوتی الزامی است)"
-        }
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        micStatusLabel.text = if (granted) "دسترسی میکروفون فعال است؛ تایپ صوتی آماده استفاده است." else "برای استفاده از تایپ صوتی، دسترسی میکروفون را فعال کنید."
+        micStatusLabel.setTextColor(if (granted) Color.rgb(31, 145, 105) else Color.rgb(194, 111, 44))
     }
 
-    private fun titleText(text: String) = TextView(this).apply {
-        this.text = text
-        textSize = 22f
-        setPadding(0, 0, 0, dp(4))
-    }
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun subtitleText(text: String) = TextView(this).apply {
-        this.text = text
-        textSize = 13f
-        setPadding(0, dp(2), 0, dp(10))
+    companion object {
+        private val CANVAS = Color.rgb(244, 246, 251)
+        private val SURFACE = Color.WHITE
+        private val SURFACE_ALT = Color.rgb(242, 245, 251)
+        private val INK = Color.rgb(25, 32, 49)
+        private val MUTED = Color.rgb(112, 122, 143)
+        private val ACCENT = Color.rgb(81, 100, 230)
+        private val ACCENT_SOFT = Color.rgb(235, 238, 255)
+        private val BORDER = Color.rgb(229, 233, 242)
     }
-
-    private fun sectionHeader(text: String) = TextView(this).apply {
-        this.text = text
-        textSize = 16f
-        setPadding(0, dp(16), 0, dp(6))
-    }
-
-    private fun actionButton(label: String, onClick: () -> Unit) = Button(this).apply {
-        text = label
-        setOnClickListener { onClick() }
-    }
-
-    private fun dp(value: Int): Int =
-        (value * resources.displayMetrics.density).toInt()
 }

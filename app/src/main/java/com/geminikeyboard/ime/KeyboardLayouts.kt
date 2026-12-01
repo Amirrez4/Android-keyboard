@@ -7,7 +7,7 @@ enum class KeyboardMode {
     ENGLISH_SHIFT,
     SYMBOLS_1,
     SYMBOLS_2,
-    EMOJI
+    UNICODE_SYMBOLS
 }
 
 data class KeySpec(
@@ -25,7 +25,8 @@ enum class KeyType {
     LANG,
     SPACE,
     ENTER,
-    ZWNJ
+    ZWNJ,
+    UNICODE_PAGE
 }
 
 object KeyboardLayouts {
@@ -41,7 +42,7 @@ object KeyboardLayouts {
         listOf(
             KeySpec("۱۲۳", type = KeyType.SYMBOLS, weight = 1.4f),
             KeySpec("🌐", type = KeyType.LANG, weight = 1.1f),
-            KeySpec("‌", output = "\u200C", type = KeyType.ZWNJ, weight = 1.0f),
+            KeySpec("نیم‌ف", output = "\u200C", type = KeyType.ZWNJ, weight = 1.0f),
             KeySpec("فاصله", output = " ", type = KeyType.SPACE, weight = 3.8f),
             KeySpec("،", output = "،", weight = 1.0f),
             KeySpec(".", output = ".", weight = 1.0f),
@@ -93,9 +94,10 @@ object KeyboardLayouts {
         listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0").map { KeySpec(it) },
         listOf("@", "#", "\$", "_", "&", "-", "+", "(", ")", "/").map { KeySpec(it) },
         buildList {
-            add(KeySpec("=\\<", type = KeyType.SHIFT, weight = 1.5f))
+            add(KeySpec("=\\<", type = KeyType.SHIFT, weight = 1.4f))
             listOf("*", "\"", "'", ":", ";", "!", "?").forEach { add(KeySpec(it)) }
-            add(KeySpec("⌫", type = KeyType.BACKSPACE, weight = 1.5f))
+            add(KeySpec("♥★", type = KeyType.UNICODE_PAGE, weight = 1.2f))
+            add(KeySpec("⌫", type = KeyType.BACKSPACE, weight = 1.4f))
         },
         listOf(
             KeySpec("ABC", type = KeyType.SYMBOLS, weight = 1.5f),
@@ -111,25 +113,31 @@ object KeyboardLayouts {
         listOf("۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹", "۰").map { KeySpec(it) },
         listOf("~", "`", "|", "•", "√", "π", "÷", "×", "{", "}").map { KeySpec(it) },
         buildList {
-            add(KeySpec("123", type = KeyType.SHIFT, weight = 1.5f))
+            add(KeySpec("123", type = KeyType.SHIFT, weight = 1.4f))
             listOf("=", "\\", "[", "]", "<", ">", "%").forEach { add(KeySpec(it)) }
-            add(KeySpec("⌫", type = KeyType.BACKSPACE, weight = 1.5f))
+            add(KeySpec("♥★", type = KeyType.UNICODE_PAGE, weight = 1.2f))
+            add(KeySpec("⌫", type = KeyType.BACKSPACE, weight = 1.4f))
         },
         symbols1Rows.last()
     )
 
-    private val emojiRows: List<List<KeySpec>> = listOf(
-        listOf("😀", "😂", "🥰", "😎", "🤔", "🙏", "👍", "❤️", "🔥", "✨").map { KeySpec(it) },
-        listOf("😅", "😭", "😮", "👏", "💯", "🎉", "✅", "❌", "⚡", "🚀").map { KeySpec(it) },
+    // Dedicated Unicode text symbols & decorative characters (♥ ♡ ❤ ★ → ✓ etc.)
+    private val unicodeSymbolsRows: List<List<KeySpec>> = listOf(
+        listOf("♥", "♡", "❤", "❥", "★", "☆", "✦", "✧", "✿", "❀").map { KeySpec(it) },
+        listOf("→", "←", "↑", "↓", "↔", "➔", "➤", "✓", "✔", "✘").map { KeySpec(it) },
         buildList {
-            listOf("👋", "🤝", "💡", "📌", "📱", "💻", "🎙️", "🌟").forEach { add(KeySpec(it)) }
-            add(KeySpec("⌫", type = KeyType.BACKSPACE, weight = 1.5f))
+            add(KeySpec("123", type = KeyType.SHIFT, weight = 1.4f))
+            listOf("«", "»", "—", "…", "°", "±", "≈", "∞").forEach { add(KeySpec(it)) }
+            add(KeySpec("⌫", type = KeyType.BACKSPACE, weight = 1.4f))
         },
         listOf(
-            KeySpec("ABC", type = KeyType.SYMBOLS, weight = 1.8f),
-            KeySpec("🌐", type = KeyType.LANG, weight = 1.2f),
-            KeySpec("Space", output = " ", type = KeyType.SPACE, weight = 4.5f),
-            KeySpec("↵", type = KeyType.ENTER, weight = 1.8f)
+            KeySpec("ABC", type = KeyType.SYMBOLS, weight = 1.4f),
+            KeySpec("©", output = "©", weight = 0.9f),
+            KeySpec("™", output = "™", weight = 0.9f),
+            KeySpec("Space", output = " ", type = KeyType.SPACE, weight = 3.2f),
+            KeySpec("€", output = "€", weight = 0.9f),
+            KeySpec("﷼", output = "﷼", weight = 0.9f),
+            KeySpec("↵", type = KeyType.ENTER, weight = 1.4f)
         )
     )
 
@@ -140,6 +148,6 @@ object KeyboardLayouts {
         KeyboardMode.ENGLISH_SHIFT -> englishShiftRows
         KeyboardMode.SYMBOLS_1 -> symbols1Rows
         KeyboardMode.SYMBOLS_2 -> symbols2Rows
-        KeyboardMode.EMOJI -> emojiRows
+        KeyboardMode.UNICODE_SYMBOLS -> unicodeSymbolsRows
     }
 }

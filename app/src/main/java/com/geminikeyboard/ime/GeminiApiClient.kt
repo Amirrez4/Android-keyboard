@@ -24,15 +24,49 @@ object GeminiApiClient {
         baseUrl: String,
         prompt: String,
         wavBytes: ByteArray
+    ): TranscriptionResult = sendInlineMedia(
+        apiKey = apiKey,
+        modelId = modelId,
+        baseUrl = baseUrl,
+        prompt = prompt,
+        mimeType = "audio/wav",
+        mediaBytes = wavBytes,
+        emptyMediaError = "صدایی ضبط نشد."
+    )
+
+    suspend fun extractTextFromImage(
+        apiKey: String,
+        modelId: String,
+        baseUrl: String,
+        jpegBytes: ByteArray,
+        prompt: String = PrefsManager.DEFAULT_OCR_PROMPT
+    ): TranscriptionResult = sendInlineMedia(
+        apiKey = apiKey,
+        modelId = modelId,
+        baseUrl = baseUrl,
+        prompt = prompt,
+        mimeType = "image/jpeg",
+        mediaBytes = jpegBytes,
+        emptyMediaError = "تصویری برای استخراج متن انتخاب نشد."
+    )
+
+    private suspend fun sendInlineMedia(
+        apiKey: String,
+        modelId: String,
+        baseUrl: String,
+        prompt: String,
+        mimeType: String,
+        mediaBytes: ByteArray,
+        emptyMediaError: String
     ): TranscriptionResult = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext TranscriptionResult.Error("کلید API گوگل استودیو در تنظیمات وارد نشده است.")
         }
-        if (wavBytes.size <= 44) {
-            return@withContext TranscriptionResult.Error("صدایی ضبط نشد.")
+        if (mediaBytes.isEmpty()) {
+            return@withContext TranscriptionResult.Error(emptyMediaError)
         }
 
-        val audioBase64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+        val mediaBase64 = Base64.encodeToString(mediaBytes, Base64.NO_WRAP)
         val endpoint = "${baseUrl.trimEnd('/')}/v1beta/models/$modelId:generateContent"
 
         val partsArray = JSONArray().apply {
@@ -43,8 +77,8 @@ object GeminiApiClient {
                 JSONObject().put(
                     "inline_data",
                     JSONObject()
-                        .put("mime_type", "audio/wav")
-                        .put("data", audioBase64)
+                        .put("mime_type", mimeType)
+                        .put("data", mediaBase64)
                 )
             )
         }
@@ -126,7 +160,7 @@ object GeminiApiClient {
 
             val text = extractTranscriptText(responseText)
             if (text.isBlank()) {
-                TranscriptionResult.Error("متنی از صدا استخراج نشد.")
+                TranscriptionResult.Error("متنی استخراج نشد.")
             } else {
                 TranscriptionResult.Success(text.trim())
             }
@@ -147,7 +181,6 @@ object GeminiApiClient {
         val sb = StringBuilder()
         for (i in 0 until parts.length()) {
             val part = parts.getJSONObject(i)
-            // Skip internal thought parts if a reasoning model emits them
             if (part.optBoolean("thought", false)) continue
             val t = part.optString("text", "")
             if (t.isNotEmpty()) sb.append(t)
