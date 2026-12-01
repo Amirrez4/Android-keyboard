@@ -140,8 +140,9 @@ class SettingsActivity : AppCompatActivity() {
         val apiCard = card()
         val apiBody = column()
         apiBody.addView(fieldLabel("کلید API گوگل"))
-        apiKeyInput = inputField("کلید API را وارد کنید", prefs.apiKey, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        apiBody.addView(apiKeyInput.parent as View)
+        val (apiKeyLayout, apiKeyField) = inputField("کلید API را وارد کنید", prefs.apiKey, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        apiKeyInput = apiKeyField
+        apiBody.addView(apiKeyLayout)
         apiBody.addView(text("کلید شما فقط برای اتصال این برنامه به سرویس Gemini استفاده می‌شود.", 11, MUTED, false).apply {
             setPadding(0, dp(4), 0, dp(12))
         })
@@ -166,8 +167,9 @@ class SettingsActivity : AppCompatActivity() {
             setSelection(if (currentIdx >= 0) currentIdx else presets.lastIndex)
         }
         modelBody.addView(modelSpinner, matchWrap().apply { bottomMargin = dp(12) })
-        modelInput = inputField("شناسه مدل، مانند gemini-...", prefs.modelId)
-        modelBody.addView(modelInput.parent as View)
+        val (modelLayout, modelField) = inputField("شناسه مدل، مانند gemini-...", prefs.modelId)
+        modelInput = modelField
+        modelBody.addView(modelLayout)
         modelSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                 if (pos < PrefsManager.RECOMMENDED_MODELS.size) modelInput.setText(PrefsManager.RECOMMENDED_MODELS[pos])
@@ -191,17 +193,18 @@ class SettingsActivity : AppCompatActivity() {
             setSelection(modes.indexOf(prefs.voiceMode).coerceAtLeast(0))
         }
         voiceBody.addView(modeSpinner, matchWrap().apply { bottomMargin = dp(12) })
-        customPromptInput = inputField("دستور دلخواه خود را بنویسید...", prefs.customPrompt)
+        val (customPromptLayout, customPromptField) = inputField("دستور دلخواه خود را بنویسید...", prefs.customPrompt)
+        customPromptInput = customPromptField
         customPromptInput.minLines = 3
         customPromptInput.maxLines = 5
         customPromptInput.gravity = Gravity.TOP or Gravity.START
-        customPromptInput.parent.let { (it as? View)?.visibility = if (prefs.voiceMode == AiVoiceMode.CUSTOM) View.VISIBLE else View.GONE }
-        voiceBody.addView(customPromptInput.parent as View)
+        customPromptLayout.visibility = if (prefs.voiceMode == AiVoiceMode.CUSTOM) View.VISIBLE else View.GONE
+        voiceBody.addView(customPromptLayout)
         modeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                 val chosen = modes[pos]
                 prefs.voiceMode = chosen
-                (customPromptInput.parent as View).visibility = if (chosen == AiVoiceMode.CUSTOM) View.VISIBLE else View.GONE
+                customPromptLayout.visibility = if (chosen == AiVoiceMode.CUSTOM) View.VISIBLE else View.GONE
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
@@ -229,8 +232,9 @@ class SettingsActivity : AppCompatActivity() {
         val proxyCard = card()
         val proxyBody = column()
         proxyBody.addView(text("در صورت استفاده از پراکسی یا درگاه واسط، آدرس پایه را اینجا وارد کنید.", 12, MUTED, false))
-        baseUrlInput = inputField("آدرس پایه API", prefs.baseUrl)
-        proxyBody.addView(baseUrlInput.parent as View)
+        val (baseUrlLayout, baseUrlField) = inputField("آدرس پایه API", prefs.baseUrl)
+        baseUrlInput = baseUrlField
+        proxyBody.addView(baseUrlLayout)
         proxyCard.addView(proxyBody)
         content.addView(proxyCard)
 
@@ -317,7 +321,7 @@ class SettingsActivity : AppCompatActivity() {
         setPadding(0, 0, 0, dp(7))
     }
 
-    private fun inputField(hintText: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT): TextInputEditText {
+    private fun inputField(hintText: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT): Pair<TextInputLayout, TextInputEditText> {
         val layout = TextInputLayout(this).apply {
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
             val r = dp(13).toFloat()
@@ -339,7 +343,7 @@ class SettingsActivity : AppCompatActivity() {
             textDirection = View.TEXT_DIRECTION_FIRST_STRONG
         }
         layout.addView(edit)
-        return edit
+        return Pair(layout, edit)
     }
 
     private fun switchRow(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit): View {
