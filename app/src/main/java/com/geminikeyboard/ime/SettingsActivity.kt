@@ -320,10 +320,8 @@ class SettingsActivity : AppCompatActivity() {
     private fun inputField(hintText: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT): TextInputEditText {
         val layout = TextInputLayout(this).apply {
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            boxCornerRadiusTopStart = dp(13).toFloat()
-            boxCornerRadiusTopEnd = dp(13).toFloat()
-            boxCornerRadiusBottomStart = dp(13).toFloat()
-            boxCornerRadiusBottomEnd = dp(13).toFloat()
+            val r = dp(13).toFloat()
+            setBoxCornerRadii(r, r, r, r)
             boxStrokeColor = ACCENT
             setBoxBackgroundColor(SURFACE)
             hint = hintText
