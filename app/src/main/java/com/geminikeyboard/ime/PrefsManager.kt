@@ -9,8 +9,9 @@ enum class AiVoiceMode(
     val fullLabel: String,
     val isLiveStreaming: Boolean = false
 ) {
-    LIVE("live", "⚡ زنده", "تایپ زنده (هم‌زمان با صحبت)", isLiveStreaming = true),
-    SMART("smart", "🧠 هوشمند", "تایپ هوشمند (اصلاح نگارش و نیم‌فاصله)"),
+    LIVE("live", "⚡ زنده", "تایپ زنده (موتور گفتار گوگل)", isLiveStreaming = true),
+    STANDARD("smart", "🎙️ عادی", "تایپ صوتی استاندارد (Gemini)"),
+    TYPING_ASSISTANT("assistant", "🤖 دستیار تایپ", "دستیار تایپ (توضیح بده چه پیامی بنویسم)"),
     PROMPT_ENGINEER("prompt", "✨ پرامپت", "پرامپت‌نویسی حرفه‌ای هوش مصنوعی"),
     FORMAL("formal", "📜 رسمی", "تبدیل محاوره به نامه رسمی اداری"),
     FUN("fun", "🎉 صمیمی", "صمیمی و شاد با ایموجی و لحن جذاب"),
@@ -20,7 +21,7 @@ enum class AiVoiceMode(
 
     companion object {
         fun fromKey(key: String?): AiVoiceMode =
-            entries.firstOrNull { it.key == key } ?: LIVE
+            entries.firstOrNull { it.key == key } ?: STANDARD
     }
 }
 
@@ -45,11 +46,11 @@ class PrefsManager(context: Context) {
         ).apply()
 
     var voiceMode: AiVoiceMode
-        get() = AiVoiceMode.fromKey(prefs.getString(KEY_VOICE_MODE, AiVoiceMode.LIVE.key))
+        get() = AiVoiceMode.fromKey(prefs.getString(KEY_VOICE_MODE, AiVoiceMode.STANDARD.key))
         set(value) = prefs.edit().putString(KEY_VOICE_MODE, value.key).apply()
 
     var customPrompt: String
-        get() = prefs.getString(KEY_CUSTOM_PROMPT, DEFAULT_SMART_PROMPT) ?: DEFAULT_SMART_PROMPT
+        get() = prefs.getString(KEY_CUSTOM_PROMPT, DEFAULT_STANDARD_PROMPT) ?: DEFAULT_STANDARD_PROMPT
         set(value) = prefs.edit().putString(KEY_CUSTOM_PROMPT, value.trim()).apply()
 
     var voiceOnlyMode: Boolean
@@ -115,21 +116,43 @@ class PrefsManager(context: Context) {
         val clean = word.trim()
         if (clean.length < 2 || clean.length > 24) return
         val updated = getUserLearnedWords().toMutableSet()
-        if (updated.size < 400 && updated.add(clean)) {
+        if (updated.size < 500 && updated.add(clean)) {
             prefs.edit().putStringSet(KEY_LEARNED_WORDS, updated).apply()
         }
+    }
+
+    fun learnBigram(prevWord: String, nextWord: String) {
+        val p = prevWord.trim().lowercase()
+        val n = nextWord.trim()
+        if (p.length < 2 || n.length < 2 || p.length > 24 || n.length > 24) return
+        val key = "bg_$p"
+        val current = (prefs.getString(key, "") ?: "")
+            .split("|")
+            .filter { it.isNotBlank() }
+            .toMutableList()
+        current.remove(n)
+        current.add(0, n)
+        prefs.edit().putString(key, current.take(5).joinToString("|")).apply()
+    }
+
+    fun getLearnedNextWords(prevWord: String): List<String> {
+        val p = prevWord.trim().lowercase()
+        if (p.isEmpty()) return emptyList()
+        val raw = prefs.getString("bg_$p", "") ?: ""
+        return if (raw.isBlank()) emptyList() else raw.split("|").filter { it.isNotBlank() }
     }
 
     fun resolvePrompt(mode: AiVoiceMode = voiceMode): String {
         return when (mode) {
             AiVoiceMode.LIVE -> DEFAULT_LIVE_PROMPT
-            AiVoiceMode.SMART -> DEFAULT_SMART_PROMPT
+            AiVoiceMode.STANDARD -> DEFAULT_STANDARD_PROMPT
+            AiVoiceMode.TYPING_ASSISTANT -> DEFAULT_TYPING_ASSISTANT_PROMPT
             AiVoiceMode.PROMPT_ENGINEER -> DEFAULT_PROMPT_ENGINEER
             AiVoiceMode.FORMAL -> DEFAULT_FORMAL_PROMPT
             AiVoiceMode.FUN -> DEFAULT_FUN_PROMPT
             AiVoiceMode.TRANSLATE_EN -> DEFAULT_TRANSLATE_EN_PROMPT
             AiVoiceMode.BULLETS -> DEFAULT_BULLETS_PROMPT
-            AiVoiceMode.CUSTOM -> customPrompt.ifBlank { DEFAULT_SMART_PROMPT }
+            AiVoiceMode.CUSTOM -> customPrompt.ifBlank { DEFAULT_STANDARD_PROMPT }
         }
     }
 
@@ -164,10 +187,18 @@ class PrefsManager(context: Context) {
             "Use proper Persian half-spaces (ZWNJ). If there is only silence or background noise with no speech, return an empty string. " +
             "Output ONLY the transcribed words with no quotes or explanations."
 
-        const val DEFAULT_SMART_PROMPT =
+        const val DEFAULT_STANDARD_PROMPT =
             "Transcribe this audio accurately. Support Persian (Farsi) and English seamlessly, including mixed Persian-English technical terms. " +
             "Remove filler words and stutters, fix Persian half-spaces (ZWNJ) and punctuation naturally. " +
             "Output ONLY the final transcribed text with no explanations, quotes, or extra commentary."
+
+        const val DEFAULT_TYPING_ASSISTANT_PROMPT =
+            "The user is talking to you as their personal typing assistant and casually explaining what message they want to send and to whom " +
+            "(for example: apologizing to their partner/girlfriend, texting a friend, messaging a boss or professor, declining an invitation politely, etc.). " +
+            "Do NOT transcribe their instructions and do NOT reply to the user. " +
+            "Instead, compose ONLY the ready-to-send message itself in natural, authentic, emotionally appropriate Persian (or English if they spoke in English), " +
+            "matching the exact relationship, tone, and intent they described, with proper Persian half-spaces and punctuation. " +
+            "Output ONLY the final message ready to be sent."
 
         const val DEFAULT_PROMPT_ENGINEER =
             "The user is describing a task or request they want to ask an AI assistant. " +

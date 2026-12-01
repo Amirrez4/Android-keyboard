@@ -4,14 +4,23 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.view.ViewGroup
+import android.view.inputmethod.ExtractedTextRequest
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.text.InputType
@@ -50,7 +59,17 @@ class GeminiKeyboardService : InputMethodService() {
     private var rootLayout: LinearLayout? = null
     private var keysWrapper: FrameLayout? = null
     private var keysContainer: LinearLayout? = null
-    private var swipeTrailView: SwipeTrailView? = null
+    private val swipePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CC4C8DF6")
+        strokeWidth = 14f
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val swipeDrawPath = Path()
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var isLiveListening = false
+    private var lastCommittedWord = ""
     private var voicePanelContainer: LinearLayout? = null
     private var emojiPanelContainer: LinearLayout? = null
     private var modePickerBar: HorizontalScrollView? = null
@@ -91,8 +110,14 @@ class GeminiKeyboardService : InputMethodService() {
 
     // Spacebar cursor glide state
     private var isSpaceCursorActive = false
-    private var spaceLastX = 0f
+    private var spaceLastRawX = 0f
     private var spaceMoved = false
+    private val spaceHoldRunnable = Runnable {
+        isSpaceCursorActive = true
+        spaceMoved = true
+        performHaptic()
+        showCursorZoomPreview()
+    }
 
     private val timerRunnable = object : Runnable {
         override fun run() {
@@ -119,9 +144,15 @@ class GeminiKeyboardService : InputMethodService() {
         prefs = PrefsManager(this)
     }
 
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
     override fun onCreateInputView(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
             setBackgroundColor(ContextCompat.getColor(this@GeminiKeyboardService, R.color.kb_bg))
             setPadding(dp(4), dp(4), dp(4), dp(8))
             layoutDirection = View.LAYOUT_DIRECTION_LTR
@@ -201,7 +232,7 @@ class GeminiKeyboardService : InputMethodService() {
                             if (dist > dp(22)) {
                                 isSwiping = true
                                 gesturePath.add(PointF(ev.x, ev.y))
-                                swipeTrailView?.setTrail(gesturePath)
+                                updateSwipeTrail()
                                 return true
                             }
                         }
@@ -209,7 +240,7 @@ class GeminiKeyboardService : InputMethodService() {
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         isSwiping = false
                         gesturePath.clear()
-                        swipeTrailView?.clear()
+                        clearSwipeTrail()
                     }
                 }
                 return false
@@ -220,7 +251,7 @@ class GeminiKeyboardService : InputMethodService() {
                 when (event.action) {
                     MotionEvent.ACTION_MOVE -> {
                         gesturePath.add(PointF(event.x, event.y))
-                        swipeTrailView?.setTrail(gesturePath)
+                        updateSwipeTrail()
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
@@ -228,19 +259,26 @@ class GeminiKeyboardService : InputMethodService() {
                         finishGestureSwipe()
                         isSwiping = false
                         gesturePath.clear()
-                        swipeTrailView?.clear()
+                        clearSwipeTrail()
                         return true
                     }
                     MotionEvent.ACTION_CANCEL -> {
                         isSwiping = false
                         gesturePath.clear()
-                        swipeTrailView?.clear()
+                        clearSwipeTrail()
                         return true
                     }
                 }
                 return super.onTouchEvent(event)
             }
+            override fun dispatchDraw(canvas: Canvas) {
+                super.dispatchDraw(canvas)
+                if (isSwiping && gesturePath.size >= 2) {
+                    canvas.drawPath(swipeDrawPath, swipePaint)
+                }
+            }
         }.apply {
+            setWillNotDraw(false)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -257,15 +295,6 @@ class GeminiKeyboardService : InputMethodService() {
         }
         keysContainer = keysBox
         wrapper.addView(keysBox)
-
-        val trail = SwipeTrailView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        }
-        swipeTrailView = trail
-        wrapper.addView(trail)
         root.addView(wrapper)
 
         // 6. Rich Emoji Panel (Telegram-style with search + skin tone)
@@ -303,6 +332,7 @@ class GeminiKeyboardService : InputMethodService() {
     override fun onDestroy() {
         super.onDestroy()
         mainHandler.removeCallbacksAndMessages(null)
+        stopGoogleLiveSpeech(commitPartial = false)
         recorder.cancel()
         serviceScope.cancel()
     }
@@ -834,23 +864,31 @@ class GeminiKeyboardService : InputMethodService() {
             }
 
             for (spec in row) {
+                val isShiftActive = spec.type == KeyType.SHIFT &&
+                    (currentMode == KeyboardMode.PERSIAN_SHIFT || currentMode == KeyboardMode.ENGLISH_SHIFT)
+
                 val keyView = TextView(this).apply {
-                    text = spec.label
-                    setTextColor(ContextCompat.getColor(this@GeminiKeyboardService, R.color.kb_key_text))
+                    text = if (isShiftActive) "⬆" else spec.label
+                    setTextColor(
+                        if (isShiftActive) Color.WHITE
+                        else ContextCompat.getColor(this@GeminiKeyboardService, R.color.kb_key_text)
+                    )
+                    if (isShiftActive) setTypeface(null, Typeface.BOLD)
                     setTextSize(
                         TypedValue.COMPLEX_UNIT_SP,
-                        when (spec.type) {
-                            KeyType.ZWNJ -> 10f
-                            KeyType.SYMBOLS, KeyType.SPACE, KeyType.UNICODE_PAGE -> 12.5f
+                        when {
+                            isShiftActive -> 22f
+                            spec.type == KeyType.ZWNJ -> 10f
+                            spec.type == KeyType.SYMBOLS || spec.type == KeyType.SPACE || spec.type == KeyType.UNICODE_PAGE -> 12.5f
                             else -> 18f
                         }
                     )
                     gravity = Gravity.CENTER
                     setBackgroundResource(
-                        if (spec.type == KeyType.CHAR || spec.type == KeyType.SPACE) {
-                            R.drawable.key_bg
-                        } else {
-                            R.drawable.key_special_bg
+                        when {
+                            isShiftActive -> R.drawable.key_accent_bg
+                            spec.type == KeyType.CHAR || spec.type == KeyType.SPACE -> R.drawable.key_bg
+                            else -> R.drawable.key_special_bg
                         }
                     )
                     layoutParams = LinearLayout.LayoutParams(
@@ -884,34 +922,40 @@ class GeminiKeyboardService : InputMethodService() {
                         }
                     }
                     KeyType.SPACE -> {
-                        // Swipe left/right on Spacebar to glide cursor + show magnified preview strip!
+                        // Hold or swipe left/right on Spacebar to glide cursor + show magnified preview strip
                         keyView.setOnTouchListener { v, event ->
                             when (event.action) {
                                 MotionEvent.ACTION_DOWN -> {
+                                    v.parent?.requestDisallowInterceptTouchEvent(true)
                                     v.isPressed = true
-                                    spaceLastX = event.x
+                                    spaceLastRawX = event.rawX
                                     spaceMoved = false
                                     isSpaceCursorActive = false
+                                    mainHandler.postDelayed(spaceHoldRunnable, 240)
                                     true
                                 }
                                 MotionEvent.ACTION_MOVE -> {
-                                    val dx = event.x - spaceLastX
-                                    if (abs(dx) >= dp(14)) {
+                                    val dx = event.rawX - spaceLastRawX
+                                    val threshold = dp(11)
+                                    if (abs(dx) >= threshold) {
+                                        mainHandler.removeCallbacks(spaceHoldRunnable)
                                         isSpaceCursorActive = true
                                         spaceMoved = true
-                                        val steps = (dx / dp(14)).toInt()
+                                        val steps = (dx / threshold).toInt()
                                         if (steps != 0) {
                                             moveCursorBy(steps)
-                                            spaceLastX = event.x
+                                            spaceLastRawX = event.rawX
                                             showCursorZoomPreview()
                                         }
                                     }
                                     true
                                 }
                                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                    mainHandler.removeCallbacks(spaceHoldRunnable)
+                                    v.parent?.requestDisallowInterceptTouchEvent(false)
                                     v.isPressed = false
                                     cursorZoomBar?.visibility = View.GONE
-                                    if (!spaceMoved && event.action == MotionEvent.ACTION_UP) {
+                                    if (!spaceMoved && !isSpaceCursorActive && event.action == MotionEvent.ACTION_UP) {
                                         performHaptic()
                                         handleKeyClick(spec)
                                     }
@@ -1009,8 +1053,42 @@ class GeminiKeyboardService : InputMethodService() {
         }
     }
 
+    private fun updateSwipeTrail() {
+        swipeDrawPath.reset()
+        if (gesturePath.size >= 2) {
+            swipeDrawPath.moveTo(gesturePath[0].x, gesturePath[0].y)
+            for (i in 1 until gesturePath.size) {
+                swipeDrawPath.lineTo(gesturePath[i].x, gesturePath[i].y)
+            }
+        }
+        keysWrapper?.invalidate()
+    }
+
+    private fun clearSwipeTrail() {
+        swipeDrawPath.reset()
+        keysWrapper?.invalidate()
+    }
+
     private fun moveCursorBy(steps: Int) {
         val ic = currentInputConnection ?: return
+        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+        if (extracted != null && extracted.text != null) {
+            val fullText = extracted.text.toString()
+            val curPos = extracted.selectionStart.coerceIn(0, fullText.length)
+            // Detect whether surrounding text is RTL (Persian/Arabic) so visual drag direction matches
+            val sampleStart = (curPos - 10).coerceAtLeast(0)
+            val sampleEnd = (curPos + 10).coerceAtMost(fullText.length)
+            val sample = fullText.substring(sampleStart, sampleEnd)
+            val isRtlContext = sample.any { it in '؀'..'ۿ' } || (sample.isBlank() && currentLanguagePersian)
+            val delta = if (isRtlContext) -steps else steps
+            val newPos = (curPos + delta).coerceIn(0, fullText.length)
+            if (newPos != curPos) {
+                ic.setSelection(newPos, newPos)
+                performHaptic()
+            }
+            return
+        }
+        // Fallback if app doesn't expose ExtractedText
         val keyCode = if (steps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
         repeat(abs(steps)) {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
@@ -1027,10 +1105,64 @@ class GeminiKeyboardService : InputMethodService() {
         cursorZoomBar?.visibility = View.VISIBLE
     }
 
+    private fun updateWordPredictions() {
+        val bar = suggestionBar ?: return
+        if (isEmojiOpen || isEmojiSearching) {
+            bar.visibility = View.GONE
+            return
+        }
+        val prefix = currentWordBuffer.toString()
+        val suggestions: List<String>
+        val isPrefixMode: Boolean
+
+        if (prefix.isNotEmpty()) {
+            suggestions = WordPredictionEngine.predictPrefix(prefix, currentLanguagePersian, prefs)
+            isPrefixMode = true
+        } else if (lastCommittedWord.isNotEmpty()) {
+            suggestions = WordPredictionEngine.predictNextWords(lastCommittedWord, currentLanguagePersian, prefs)
+            isPrefixMode = false
+        } else {
+            bar.visibility = View.GONE
+            return
+        }
+
+        if (suggestions.isEmpty()) {
+            bar.visibility = View.GONE
+            return
+        }
+
+        bar.removeAllViews()
+        bar.visibility = View.VISIBLE
+        for (word in suggestions) {
+            val chip = TextView(this).apply {
+                text = word
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    performHaptic()
+                    val ic = currentInputConnection ?: return@setOnClickListener
+                    if (isPrefixMode && prefix.isNotEmpty()) {
+                        ic.deleteSurroundingText(prefix.length, 0)
+                    }
+                    ic.commitText("$word ", 1)
+                    if (lastCommittedWord.isNotEmpty()) {
+                        prefs.learnBigram(lastCommittedWord, word)
+                    }
+                    prefs.learnWord(word)
+                    lastCommittedWord = word
+                    currentWordBuffer.clear()
+                    updateWordPredictions()
+                }
+            }
+            bar.addView(chip)
+        }
+    }
+
     private fun handleKeyClick(spec: KeySpec) {
         val ic = currentInputConnection ?: return
-        suggestionBar?.visibility = View.GONE
-
         when (spec.type) {
             KeyType.CHAR -> {
                 if (isEmojiSearching) {
@@ -1047,13 +1179,20 @@ class GeminiKeyboardService : InputMethodService() {
                     currentMode = KeyboardMode.PERSIAN
                     renderKeys()
                 }
+                updateWordPredictions()
             }
             KeyType.SPACE -> {
-                if (currentWordBuffer.length >= 2) {
-                    prefs.learnWord(currentWordBuffer.toString())
+                val finishedWord = currentWordBuffer.toString().trim()
+                if (finishedWord.length >= 2) {
+                    prefs.learnWord(finishedWord)
+                    if (lastCommittedWord.isNotEmpty()) {
+                        prefs.learnBigram(lastCommittedWord, finishedWord)
+                    }
+                    lastCommittedWord = finishedWord
                 }
                 currentWordBuffer.clear()
                 ic.commitText(" ", 1)
+                updateWordPredictions()
             }
             KeyType.ZWNJ -> {
                 ic.commitText("\u200C", 1)
@@ -1131,6 +1270,15 @@ class GeminiKeyboardService : InputMethodService() {
 
     private fun toggleVoiceRecording() {
         performHaptic()
+
+        // If Google Live Speech is currently active, stop it cleanly
+        if (isLiveListening) {
+            stopGoogleLiveSpeech(commitPartial = true)
+            statusText?.text = "✅ پایان تایپ زنده"
+            updateVoiceButtonsUi()
+            return
+        }
+
         if (isProcessingVoice && !recorder.isRecording) return
 
         if (recorder.isRecording) {
@@ -1146,6 +1294,18 @@ class GeminiKeyboardService : InputMethodService() {
             return
         }
 
+        val activeMode = prefs.voiceMode
+
+        // LIVE MODE -> Use Android/Google native SpeechRecognizer for true real-time dictation!
+        if (activeMode.isLiveStreaming) {
+            if (SpeechRecognizer.isRecognitionAvailable(this)) {
+                startGoogleLiveSpeech()
+                return
+            } else {
+                statusText?.text = "موتور گفتار گوگل یافت نشد؛ استفاده از Gemini..."
+            }
+        }
+
         if (prefs.apiKey.isBlank()) {
             statusText?.text = "کلید API را در تنظیمات وارد کنید"
             openSettings()
@@ -1153,16 +1313,9 @@ class GeminiKeyboardService : InputMethodService() {
         }
 
         recordingSeconds = 0
-        val activeMode = prefs.voiceMode
-        val liveCallback: ((ByteArray) -> Unit)? = if (activeMode.isLiveStreaming) {
-            { wavChunk -> sendLiveChunk(wavChunk) }
-        } else {
-            null
-        }
-
         val started = recorder.start(
             scope = serviceScope,
-            liveChunkCallback = liveCallback,
+            liveChunkCallback = null,
             onError = { err ->
                 mainHandler.post {
                     statusText?.text = err
@@ -1177,25 +1330,97 @@ class GeminiKeyboardService : InputMethodService() {
         }
     }
 
-    private fun sendLiveChunk(wavChunk: ByteArray) {
-        serviceScope.launch {
-            val result = GeminiApiClient.transcribeAudio(
-                apiKey = prefs.apiKey,
-                modelId = prefs.modelId,
-                baseUrl = prefs.baseUrl,
-                prompt = prefs.resolvePrompt(AiVoiceMode.LIVE),
-                wavBytes = wavChunk
-            )
-            if (result is TranscriptionResult.Success && result.text.isNotBlank()) {
-                liveCommitMutex.withLock {
-                    currentInputConnection?.commitText(result.text.trim() + " ", 1)
+    private fun startGoogleLiveSpeech() {
+        stopGoogleLiveSpeech(commitPartial = false)
+        isLiveListening = true
+        statusText?.text = "⚡ در حال گوش دادن (زنده)..."
+        updateVoiceButtonsUi()
+
+        val sr = SpeechRecognizer.createSpeechRecognizer(this)
+        speechRecognizer = sr
+        sr.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                statusText?.text = "⚡ صحبت کنید..."
+            }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                if (!isLiveListening) return
+                when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        // Keep listening continuously until user taps Stop
+                        mainHandler.postDelayed({ if (isLiveListening) launchLiveIntent() }, 180)
+                    }
+                    else -> {
+                        stopGoogleLiveSpeech(commitPartial = false)
+                        statusText?.text = "⚠️ خطای موتور گفتار گوگل ($error)"
+                        updateVoiceButtonsUi()
+                    }
                 }
             }
+            override fun onResults(results: Bundle?) {
+                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val finalText = matches?.firstOrNull()?.trim()
+                if (!finalText.isNullOrEmpty()) {
+                    currentInputConnection?.commitText("$finalText ", 1)
+                } else {
+                    currentInputConnection?.finishComposingText()
+                }
+                if (isLiveListening) {
+                    mainHandler.postDelayed({ if (isLiveListening) launchLiveIntent() }, 180)
+                }
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                if (!partial.isNullOrEmpty()) {
+                    currentInputConnection?.setComposingText(partial, 1)
+                }
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        launchLiveIntent()
+    }
+
+    private fun launchLiveIntent() {
+        val lang = if (currentLanguagePersian) "fa-IR" else "en-US"
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
+        try {
+            speechRecognizer?.startListening(intent)
+        } catch (e: Exception) {
+            stopGoogleLiveSpeech(commitPartial = false)
+            statusText?.text = "⚠️ خطا در شروع تایپ زنده"
+            updateVoiceButtonsUi()
+        }
+    }
+
+    private fun stopGoogleLiveSpeech(commitPartial: Boolean) {
+        isLiveListening = false
+        if (commitPartial) {
+            currentInputConnection?.finishComposingText()
+        } else {
+            currentInputConnection?.setComposingText("", 1)
+        }
+        try { speechRecognizer?.stopListening() } catch (_: Exception) {}
+        try { speechRecognizer?.cancel() } catch (_: Exception) {}
+        try { speechRecognizer?.destroy() } catch (_: Exception) {}
+        speechRecognizer = null
     }
 
     private fun cancelVoiceRecording() {
         mainHandler.removeCallbacks(timerRunnable)
+        stopGoogleLiveSpeech(commitPartial = false)
         recorder.cancel()
         isProcessingVoice = false
         statusText?.text = "ضبط لغو شد"
@@ -1247,7 +1472,7 @@ class GeminiKeyboardService : InputMethodService() {
 
     private fun updateVoiceButtonsUi() {
         when {
-            recorder.isRecording -> {
+            recorder.isRecording || isLiveListening -> {
                 micToolbarBtn?.text = "⏹️"
                 micToolbarBtn?.setBackgroundColor(ContextCompat.getColor(this, R.color.kb_recording))
                 bigMicBtn?.text = "⏹️ توقف و ارسال (${prefs.voiceMode.shortLabel})"
