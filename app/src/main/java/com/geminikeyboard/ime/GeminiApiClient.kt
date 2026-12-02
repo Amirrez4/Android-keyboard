@@ -50,6 +50,73 @@ object GeminiApiClient {
         emptyMediaError = "تصویری برای استخراج متن انتخاب نشد."
     )
 
+    suspend fun transformText(
+        apiKey: String,
+        modelId: String,
+        baseUrl: String,
+        prompt: String,
+        inputText: String
+    ): TranscriptionResult = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) {
+            return@withContext TranscriptionResult.Error("کلید API گوگل استودیو در تنظیمات وارد نشده است.")
+        }
+        if (inputText.isBlank()) {
+            return@withContext TranscriptionResult.Error("متنی انتخاب نشده است.")
+        }
+        val endpoint = "${baseUrl.trimEnd('/')}/v1beta/models/$modelId:generateContent"
+        val combinedPrompt = "$prompt\n\n---\nInput text:\n$inputText"
+        val requestBody = JSONObject().put(
+            "contents",
+            JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", combinedPrompt))
+                    )
+            )
+        )
+        executeGenerateContent(endpoint, apiKey, requestBody)
+    }
+
+    suspend fun checkApiReachable(apiKey: String, baseUrl: String): Boolean = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) return@withContext false
+        var conn: HttpURLConnection? = null
+        try {
+            val endpoint = "${baseUrl.trimEnd('/')}/v1beta/models?pageSize=1"
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3500
+                readTimeout = 3500
+                setRequestProperty("x-goog-api-key", apiKey)
+            }
+            val code = conn.responseCode
+            code in 200..299
+        } catch (_: Exception) {
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    suspend fun checkGoogleServerReachable(): Boolean = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL("https://www.google.com/generate_204").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3000
+                readTimeout = 3000
+                instanceFollowRedirects = false
+            }
+            val code = conn.responseCode
+            code in 200..399
+        } catch (_: Exception) {
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     private suspend fun sendInlineMedia(
         apiKey: String,
         modelId: String,
@@ -158,11 +225,11 @@ object GeminiApiClient {
                 return TranscriptionResult.Error(friendly)
             }
 
-            val text = extractTranscriptText(responseText)
-            if (text.isBlank()) {
-                TranscriptionResult.Error("متنی استخراج نشد.")
+            val text = extractTranscriptText(responseText).trim()
+            if (text.isBlank() || text.contains("[NO_SPEECH]", ignoreCase = true)) {
+                TranscriptionResult.Error("صدایی تشخیص داده نشد.")
             } else {
-                TranscriptionResult.Success(text.trim())
+                TranscriptionResult.Success(text)
             }
         } catch (e: Exception) {
             TranscriptionResult.Error("خطای اتصال به اینترنت/API: ${e.localizedMessage ?: "نامشخص"}")

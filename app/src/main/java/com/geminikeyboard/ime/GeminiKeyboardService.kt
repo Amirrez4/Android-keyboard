@@ -1,6 +1,7 @@
 package com.geminikeyboard.ime
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -51,6 +52,15 @@ import kotlin.math.abs
 class GeminiKeyboardService : InputMethodService() {
 
     private lateinit var prefs: PrefsManager
+    private lateinit var clipboardStore: ClipboardStore
+    private var sysClipboard: ClipboardManager? = null
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        val txt = sysClipboard?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+        if (!txt.isNullOrBlank()) {
+            clipboardStore.addCopy(txt)
+            if (isClipboardOpen) populateClipboardPanel()
+        }
+    }
     private val recorder = AudioRecorderHelper()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val liveCommitMutex = Mutex()
@@ -72,7 +82,25 @@ class GeminiKeyboardService : InputMethodService() {
     private var lastCommittedWord = ""
     private var voicePanelContainer: LinearLayout? = null
     private var emojiPanelContainer: LinearLayout? = null
+    private var clipboardPanelContainer: LinearLayout? = null
+    private var clipboardListContainer: LinearLayout? = null
+    private var longPressBar: HorizontalScrollView? = null
     private var modePickerBar: HorizontalScrollView? = null
+    private var isClipboardOpen = false
+    private var lastLivePartial = ""
+    private var isKeyboardVisible = false
+    private var lastConnectionStatusText = "در حال بررسی اتصال..."
+    private var lastRewriteOriginalText: String? = null
+    private var lastRewriteResultText: String? = null
+    private val undoStack = ArrayDeque<String>()
+    private val redoStack = ArrayDeque<String>()
+    private val connectivityRunnable = object : Runnable {
+        override fun run() {
+            if (!isKeyboardVisible) return
+            refreshConnectivityStatus()
+            mainHandler.postDelayed(this, 12000L)
+        }
+    }
     private var suggestionBar: LinearLayout? = null
     private var cursorZoomBar: TextView? = null
 
@@ -142,6 +170,9 @@ class GeminiKeyboardService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         prefs = PrefsManager(this)
+        clipboardStore = ClipboardStore(this)
+        sysClipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        sysClipboard?.addPrimaryClipChangedListener(clipListener)
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -199,6 +230,20 @@ class GeminiKeyboardService : InputMethodService() {
         }
         suggestionBar = sugBar
         root.addView(sugBar)
+
+        // 4a. Long-press alternate character strip
+        val lpBar = HorizontalScrollView(this).apply {
+            visibility = View.GONE
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(Color.parseColor("#232B3B"))
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(4) }
+        }
+        longPressBar = lpBar
+        root.addView(lpBar)
 
         // 4b. Live Emoji Search Strip (active when searching emojis using the keyboard keys)
         val eSearchBar = buildEmojiSearchStrip()
@@ -302,6 +347,11 @@ class GeminiKeyboardService : InputMethodService() {
         emojiPanelContainer = emojiBox
         root.addView(emojiBox)
 
+        // 6b. Dedicated Clipboard Panel
+        val clipBox = buildClipboardPanel()
+        clipboardPanelContainer = clipBox
+        root.addView(clipBox)
+
         // 7. Voice-Only Panel
         val voiceBox = buildVoiceOnlyPanel()
         voicePanelContainer = voiceBox
@@ -313,12 +363,17 @@ class GeminiKeyboardService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        isKeyboardVisible = true
         forceShowFullKeyboard = false
         isEmojiOpen = false
+        isClipboardOpen = false
         isEmojiSearching = false
         emojiSearchQuery = ""
+        longPressBar?.visibility = View.GONE
         currentWordBuffer.clear()
         refreshUiMode()
+        mainHandler.removeCallbacks(connectivityRunnable)
+        mainHandler.post(connectivityRunnable)
 
         // If user just returned from Gemini OCR with extracted text, commit it automatically!
         val ocrText = prefs.pendingOcrText
@@ -329,8 +384,52 @@ class GeminiKeyboardService : InputMethodService() {
         }
     }
 
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        isKeyboardVisible = false
+        mainHandler.removeCallbacks(connectivityRunnable)
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        // If user was in Emoji Search and tapped back into the host text field, exit Emoji Search immediately!
+        if (isEmojiSearching && (oldSelStart != newSelStart || oldSelEnd != newSelEnd)) {
+            isEmojiSearching = false
+            emojiSearchQuery = ""
+            refreshUiMode()
+        }
+        // If user selected text, hint that they can apply any AI mode to it
+        val hasSelection = newSelEnd > newSelStart
+        if (hasSelection && !recorder.isRecording && !isLiveListening && !isProcessingVoice) {
+            statusText?.text = "✨ متن انتخاب شد — مود را لمس کنید"
+        } else if (!hasSelection && prefs.wordPredictionsEnabled && !isEmojiOpen && !isClipboardOpen && !isEmojiSearching) {
+            // Check word under/before cursor for spell correction
+            val before = currentInputConnection?.getTextBeforeCursor(28, 0)?.toString() ?: ""
+            val after = currentInputConnection?.getTextAfterCursor(28, 0)?.toString() ?: ""
+            val leftPart = before.takeLastWhile { !it.isWhitespace() }
+            val rightPart = after.takeWhile { !it.isWhitespace() }
+            val wordAround = leftPart + rightPart
+            if (wordAround.length >= 2 && rightPart.isEmpty()) {
+                val corrections = WordPredictionEngine.spellCorrect(wordAround, currentLanguagePersian, prefs)
+                if (corrections.isNotEmpty()) {
+                    showSpellSuggestions(wordAround, corrections)
+                }
+            }
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        isKeyboardVisible = false
+        sysClipboard?.removePrimaryClipChangedListener(clipListener)
         mainHandler.removeCallbacksAndMessages(null)
         stopGoogleLiveSpeech(commitPartial = false)
         recorder.cancel()
@@ -353,12 +452,24 @@ class GeminiKeyboardService : InputMethodService() {
         bar.addView(createToolbarButton("⚙️") { openSettings() })
         // Camera / Gallery OCR
         bar.addView(createToolbarButton("📷") { openOcrActivity() })
+        // Clipboard panel toggle
+        bar.addView(createToolbarButton("📋") {
+            forceShowFullKeyboard = true
+            isEmojiOpen = false
+            isEmojiSearching = false
+            isClipboardOpen = !isClipboardOpen
+            refreshUiMode()
+        })
         // Emoji panel toggle
         bar.addView(createToolbarButton("😀") {
             forceShowFullKeyboard = true
+            isClipboardOpen = false
             isEmojiOpen = !isEmojiOpen
             refreshUiMode()
         })
+        // Undo & Redo
+        bar.addView(createToolbarButton("↶") { performUndo() })
+        bar.addView(createToolbarButton("↷") { performRedo() })
 
         // Mode switcher chip
         val modeBtn = TextView(this).apply {
@@ -453,9 +564,19 @@ class GeminiKeyboardService : InputMethodService() {
                     performHaptic()
                     prefs.voiceMode = mode
                     modeChipBtn?.text = mode.shortLabel
-                    statusText?.text = mode.fullLabel
                     isModePickerOpen = false
                     modePickerBar?.visibility = View.GONE
+                    refreshConnectivityStatus()
+
+                    val ic = currentInputConnection
+                    val selected = ic?.getSelectedText(0)?.toString()?.trim()
+                    if (!selected.isNullOrEmpty() && !mode.isLiveStreaming) {
+                        applyModeToSelectedText(mode, selected)
+                    } else if (!mode.isLiveStreaming && canReapplyOnLastRewrite()) {
+                        reapplyModeOnOriginalText(mode)
+                    } else {
+                        statusText?.text = mode.fullLabel
+                    }
                 }
             }
             row.addView(pill)
@@ -811,7 +932,7 @@ class GeminiKeyboardService : InputMethodService() {
             setTextColor(ContextCompat.getColor(this@GeminiKeyboardService, R.color.kb_key_text))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             gravity = Gravity.CENTER
-            setPadding(dp(7), dp(4), dp(7), dp(4))
+            setPadding(dp(5), dp(4), dp(5), dp(4))
             setOnClickListener {
                 performHaptic()
                 onClick()
@@ -823,22 +944,32 @@ class GeminiKeyboardService : InputMethodService() {
         modeChipBtn?.text = prefs.voiceMode.shortLabel
         emojiSearchBar?.visibility = if (isEmojiSearching) View.VISIBLE else View.GONE
         if (isEmojiSearching) updateEmojiSearchResults()
-        val voiceOnly = prefs.voiceOnlyMode && !forceShowFullKeyboard && !isEmojiOpen && !isEmojiSearching
+        val voiceOnly = prefs.voiceOnlyMode && !forceShowFullKeyboard && !isEmojiOpen && !isEmojiSearching && !isClipboardOpen
         when {
             voiceOnly -> {
                 keysWrapper?.visibility = View.GONE
                 emojiPanelContainer?.visibility = View.GONE
+                clipboardPanelContainer?.visibility = View.GONE
                 voicePanelContainer?.visibility = View.VISIBLE
+            }
+            isClipboardOpen -> {
+                keysWrapper?.visibility = View.GONE
+                emojiPanelContainer?.visibility = View.GONE
+                voicePanelContainer?.visibility = View.GONE
+                clipboardPanelContainer?.visibility = View.VISIBLE
+                populateClipboardPanel()
             }
             isEmojiOpen -> {
                 keysWrapper?.visibility = View.GONE
                 voicePanelContainer?.visibility = View.GONE
+                clipboardPanelContainer?.visibility = View.GONE
                 emojiPanelContainer?.visibility = View.VISIBLE
                 populateEmojiGrid()
             }
             else -> {
                 voicePanelContainer?.visibility = View.GONE
                 emojiPanelContainer?.visibility = View.GONE
+                clipboardPanelContainer?.visibility = View.GONE
                 keysWrapper?.visibility = View.VISIBLE
                 renderKeys()
             }
@@ -851,7 +982,7 @@ class GeminiKeyboardService : InputMethodService() {
         container.removeAllViews()
         keyHitBoxes.clear()
 
-        val rows = KeyboardLayouts.rowsFor(currentMode)
+        val rows = KeyboardLayouts.rowsFor(currentMode, currentLanguagePersian)
         val trackedViews = ArrayList<Pair<String, View>>()
 
         for (row in rows) {
@@ -970,12 +1101,22 @@ class GeminiKeyboardService : InputMethodService() {
                     else -> {
                         keyView.setOnClickListener {
                             performHaptic()
+                            longPressBar?.visibility = View.GONE
                             handleKeyClick(spec)
                         }
                         if (spec.type == KeyType.LANG) {
                             keyView.setOnLongClickListener {
                                 switchKeyboard()
                                 true
+                            }
+                        } else if (spec.type == KeyType.CHAR) {
+                            val alts = KeyboardLayouts.longPressAlternates(spec.output, currentLanguagePersian)
+                            if (alts.isNotEmpty()) {
+                                keyView.setOnLongClickListener {
+                                    performHaptic()
+                                    showLongPressAlternates(alts)
+                                    true
+                                }
                             }
                         }
                     }
@@ -1107,7 +1248,7 @@ class GeminiKeyboardService : InputMethodService() {
 
     private fun updateWordPredictions() {
         val bar = suggestionBar ?: return
-        if (isEmojiOpen || isEmojiSearching) {
+        if (!prefs.wordPredictionsEnabled || isEmojiOpen || isEmojiSearching || isClipboardOpen) {
             bar.visibility = View.GONE
             return
         }
@@ -1116,7 +1257,9 @@ class GeminiKeyboardService : InputMethodService() {
         val isPrefixMode: Boolean
 
         if (prefix.isNotEmpty()) {
-            suggestions = WordPredictionEngine.predictPrefix(prefix, currentLanguagePersian, prefs)
+            val prefMatches = WordPredictionEngine.predictPrefix(prefix, currentLanguagePersian, prefs)
+            suggestions = if (prefMatches.isNotEmpty()) prefMatches
+                          else WordPredictionEngine.spellCorrect(prefix, currentLanguagePersian, prefs)
             isPrefixMode = true
         } else if (lastCommittedWord.isNotEmpty()) {
             suggestions = WordPredictionEngine.predictNextWords(lastCommittedWord, currentLanguagePersian, prefs)
@@ -1170,6 +1313,8 @@ class GeminiKeyboardService : InputMethodService() {
                     updateEmojiSearchResults()
                     return
                 }
+                lastRewriteOriginalText = null
+                lastRewriteResultText = null
                 ic.commitText(spec.output, 1)
                 currentWordBuffer.append(spec.output)
                 if (currentMode == KeyboardMode.ENGLISH_SHIFT) {
@@ -1190,6 +1335,7 @@ class GeminiKeyboardService : InputMethodService() {
                     }
                     lastCommittedWord = finishedWord
                 }
+                pushUndoSnapshot()
                 currentWordBuffer.clear()
                 ic.commitText(" ", 1)
                 updateWordPredictions()
@@ -1351,11 +1497,17 @@ class GeminiKeyboardService : InputMethodService() {
                 when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                        // Keep listening continuously until user taps Stop
-                        mainHandler.postDelayed({ if (isLiveListening) launchLiveIntent() }, 180)
+                        // Preserve any partial words so nothing is dropped across silence timeout
+                        if (lastLivePartial.isNotBlank()) {
+                            currentInputConnection?.commitText("$lastLivePartial ", 1)
+                            lastLivePartial = ""
+                        } else {
+                            currentInputConnection?.finishComposingText()
+                        }
+                        mainHandler.postDelayed({ if (isLiveListening) launchLiveIntent() }, 60)
                     }
                     else -> {
-                        stopGoogleLiveSpeech(commitPartial = false)
+                        stopGoogleLiveSpeech(commitPartial = lastLivePartial.isNotBlank())
                         statusText?.text = "⚠️ خطای موتور گفتار گوگل ($error)"
                         updateVoiceButtonsUi()
                     }
@@ -1363,14 +1515,16 @@ class GeminiKeyboardService : InputMethodService() {
             }
             override fun onResults(results: Bundle?) {
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val finalText = matches?.firstOrNull()?.trim()
-                if (!finalText.isNullOrEmpty()) {
+                val finalText = matches?.firstOrNull()?.trim().orEmpty().ifEmpty { lastLivePartial }
+                lastLivePartial = ""
+                if (finalText.isNotEmpty()) {
+                    pushUndoSnapshot()
                     currentInputConnection?.commitText("$finalText ", 1)
                 } else {
                     currentInputConnection?.finishComposingText()
                 }
                 if (isLiveListening) {
-                    mainHandler.postDelayed({ if (isLiveListening) launchLiveIntent() }, 180)
+                    mainHandler.postDelayed({ if (isLiveListening) launchLiveIntent() }, 60)
                 }
             }
             override fun onPartialResults(partialResults: Bundle?) {
@@ -1379,6 +1533,7 @@ class GeminiKeyboardService : InputMethodService() {
                     ?.firstOrNull()
                     ?.trim()
                 if (!partial.isNullOrEmpty()) {
+                    lastLivePartial = partial
                     currentInputConnection?.setComposingText(partial, 1)
                 }
             }
@@ -1388,6 +1543,7 @@ class GeminiKeyboardService : InputMethodService() {
     }
 
     private fun launchLiveIntent() {
+        lastLivePartial = ""
         val lang = if (currentLanguagePersian) "fa-IR" else "en-US"
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -1395,6 +1551,9 @@ class GeminiKeyboardService : InputMethodService() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 6000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 4500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L)
         }
         try {
             speechRecognizer?.startListening(intent)
@@ -1432,8 +1591,8 @@ class GeminiKeyboardService : InputMethodService() {
         val wavBytes = recorder.stopAndGetWav()
         val activeMode = prefs.voiceMode
 
-        if (wavBytes.size <= 44) {
-            statusText?.text = if (activeMode.isLiveStreaming) "✅ پایان تایپ زنده" else "صدایی ضبط نشد"
+        if (wavBytes.size <= 44 || !recorder.hasValidSpeech()) {
+            statusText?.text = "صدایی تشخیص داده نشد"
             updateVoiceButtonsUi()
             return
         }
@@ -1453,6 +1612,7 @@ class GeminiKeyboardService : InputMethodService() {
             isProcessingVoice = false
             when (result) {
                 is TranscriptionResult.Success -> {
+                    pushUndoSnapshot()
                     liveCommitMutex.withLock {
                         currentInputConnection?.commitText(result.text + " ", 1)
                     }
@@ -1529,6 +1689,318 @@ class GeminiKeyboardService : InputMethodService() {
         } else {
             @Suppress("DEPRECATION")
             vibrator.vibrate(16)
+        }
+    }
+
+
+    private fun showLongPressAlternates(alts: List<String>) {
+        val bar = longPressBar ?: return
+        bar.removeAllViews()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        for (ch in alts) {
+            val tv = TextView(this).apply {
+                text = ch
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                gravity = Gravity.CENTER
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                setBackgroundResource(R.drawable.key_bg)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(5) }
+                setOnClickListener {
+                    performHaptic()
+                    currentInputConnection?.commitText(ch, 1)
+                    bar.visibility = View.GONE
+                }
+            }
+            row.addView(tv)
+        }
+        row.addView(createToolbarButton("✖️") { bar.visibility = View.GONE })
+        bar.addView(row)
+        bar.visibility = View.VISIBLE
+    }
+
+    private fun showSpellSuggestions(misspelled: String, corrections: List<String>) {
+        val bar = suggestionBar ?: return
+        bar.removeAllViews()
+        bar.visibility = View.VISIBLE
+        for (word in corrections) {
+            val chip = TextView(this).apply {
+                text = "✓ $word"
+                setTextColor(Color.parseColor("#8CE0A8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    performHaptic()
+                    pushUndoSnapshot()
+                    val ic = currentInputConnection ?: return@setOnClickListener
+                    ic.deleteSurroundingText(misspelled.length, 0)
+                    ic.commitText(word, 1)
+                    bar.visibility = View.GONE
+                }
+            }
+            bar.addView(chip)
+        }
+    }
+
+    private fun buildClipboardPanel(): LinearLayout {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setBackgroundColor(ContextCompat.getColor(this@GeminiKeyboardService, R.color.kb_bg))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(235)
+            )
+        }
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(ContextCompat.getColor(this@GeminiKeyboardService, R.color.kb_toolbar_bg))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        topRow.addView(TextView(this).apply {
+            text = "📋 کلیپ‌بورد اختصاصی"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        topRow.addView(createSmallPill("⚙️ مدیریت") {
+            startActivity(Intent(this, ClipboardActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        })
+        topRow.addView(createToolbarButton("✖️") {
+            isClipboardOpen = false
+            refreshUiMode()
+        })
+        panel.addView(topRow)
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        clipboardListContainer = list
+        scroll.addView(list)
+        panel.addView(scroll)
+        return panel
+    }
+
+    private fun populateClipboardPanel() {
+        val list = clipboardListContainer ?: return
+        list.removeAllViews()
+        val items = clipboardStore.getAll()
+        if (items.isEmpty()) {
+            list.addView(TextView(this).apply {
+                text = "کلیپ‌بورد خالی است. هر متنی را کپی کنید اینجا ذخیره می‌شود."
+                setTextColor(Color.parseColor("#8A93A2"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(28), dp(12), dp(28))
+            })
+            return
+        }
+        for (item in items) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(if (item.pinned) R.drawable.mode_pill_bg else R.drawable.key_special_bg)
+                setPadding(dp(10), dp(8), dp(8), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(5) }
+            }
+            row.addView(TextView(this).apply {
+                text = (if (item.pinned) "📌 " else "") + item.text
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                maxLines = 2
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    performHaptic()
+                    pushUndoSnapshot()
+                    currentInputConnection?.commitText(item.text, 1)
+                    isClipboardOpen = false
+                    refreshUiMode()
+                }
+            })
+            row.addView(createToolbarButton(if (item.pinned) "📍" else "📌") {
+                clipboardStore.togglePin(item.id)
+                populateClipboardPanel()
+            })
+            row.addView(createToolbarButton("🗑️") {
+                clipboardStore.delete(item.id)
+                populateClipboardPanel()
+            })
+            list.addView(row)
+        }
+    }
+
+    private fun canReapplyOnLastRewrite(): Boolean {
+        val orig = lastRewriteOriginalText ?: return false
+        val res = lastRewriteResultText ?: return false
+        if (orig.isBlank() || res.isBlank()) return false
+        val before = currentInputConnection?.getTextBeforeCursor(res.length + 2, 0)?.toString() ?: return false
+        return before.trimEnd().endsWith(res.trimEnd())
+    }
+
+    private fun applyModeToSelectedText(mode: AiVoiceMode, selectedText: String) {
+        if (isProcessingVoice) return
+        val sourceText = if (lastRewriteResultText != null && selectedText.trim() == lastRewriteResultText?.trim()) {
+            lastRewriteOriginalText ?: selectedText
+        } else {
+            lastRewriteOriginalText = selectedText
+            selectedText
+        }
+        isProcessingVoice = true
+        statusText?.text = "⏳ اعمال ${mode.shortLabel} روی متن..."
+        updateVoiceButtonsUi()
+
+        serviceScope.launch {
+            val res = GeminiApiClient.transformText(
+                apiKey = prefs.apiKey,
+                modelId = prefs.modelId,
+                baseUrl = prefs.baseUrl,
+                prompt = prefs.resolveTextTransformPrompt(mode),
+                inputText = sourceText
+            )
+            isProcessingVoice = false
+            when (res) {
+                is TranscriptionResult.Success -> {
+                    pushUndoSnapshot()
+                    currentInputConnection?.commitText(res.text, 1)
+                    lastRewriteResultText = res.text
+                    statusText?.text = "✅ ${mode.shortLabel} اعمال شد (تغییر مود = روی متن اصلی)"
+                }
+                is TranscriptionResult.Error -> {
+                    statusText?.text = "⚠️ ${res.message}"
+                    Toast.makeText(this@GeminiKeyboardService, res.message, Toast.LENGTH_LONG).show()
+                }
+            }
+            updateVoiceButtonsUi()
+        }
+    }
+
+    private fun reapplyModeOnOriginalText(mode: AiVoiceMode) {
+        val orig = lastRewriteOriginalText ?: return
+        val prevResult = lastRewriteResultText ?: return
+        if (isProcessingVoice) return
+
+        isProcessingVoice = true
+        statusText?.text = "⏳ اعمال ${mode.shortLabel} روی متن اصلی..."
+        updateVoiceButtonsUi()
+
+        serviceScope.launch {
+            val res = GeminiApiClient.transformText(
+                apiKey = prefs.apiKey,
+                modelId = prefs.modelId,
+                baseUrl = prefs.baseUrl,
+                prompt = prefs.resolveTextTransformPrompt(mode),
+                inputText = orig
+            )
+            isProcessingVoice = false
+            when (res) {
+                is TranscriptionResult.Success -> {
+                    pushUndoSnapshot()
+                    val ic = currentInputConnection
+                    val before = ic?.getTextBeforeCursor(prevResult.length + 2, 0)?.toString() ?: ""
+                    val trimLen = if (before.endsWith("$prevResult ")) prevResult.length + 1 else prevResult.length
+                    ic?.deleteSurroundingText(trimLen, 0)
+                    ic?.commitText(res.text, 1)
+                    lastRewriteResultText = res.text
+                    statusText?.text = "✅ ${mode.shortLabel} روی متن اصلی اعمال شد"
+                }
+                is TranscriptionResult.Error -> {
+                    statusText?.text = "⚠️ ${res.message}"
+                }
+            }
+            updateVoiceButtonsUi()
+        }
+    }
+
+    private fun getFullEditorText(): String? {
+        val extracted = currentInputConnection?.getExtractedText(ExtractedTextRequest(), 0)
+        return extracted?.text?.toString()
+    }
+
+    private fun pushUndoSnapshot() {
+        val current = getFullEditorText() ?: return
+        if (undoStack.lastOrNull() == current) return
+        undoStack.addLast(current)
+        if (undoStack.size > 25) undoStack.removeFirst()
+        redoStack.clear()
+    }
+
+    private fun replaceAllEditorText(newText: String) {
+        val ic = currentInputConnection ?: return
+        val current = getFullEditorText()
+        if (current != null) {
+            ic.beginBatchEdit()
+            ic.setSelection(0, current.length)
+            ic.commitText(newText, 1)
+            ic.endBatchEdit()
+        }
+    }
+
+    private fun performUndo() {
+        val ic = currentInputConnection ?: return
+        if (undoStack.isNotEmpty()) {
+            val current = getFullEditorText()
+            if (current != null) redoStack.addLast(current)
+            val prev = undoStack.removeLast()
+            replaceAllEditorText(prev)
+            statusText?.text = "↶ بازگشت انجام شد"
+        } else {
+            ic.performContextMenuAction(android.R.id.undo)
+        }
+    }
+
+    private fun performRedo() {
+        val ic = currentInputConnection ?: return
+        if (redoStack.isNotEmpty()) {
+            val current = getFullEditorText()
+            if (current != null) undoStack.addLast(current)
+            val next = redoStack.removeLast()
+            replaceAllEditorText(next)
+            statusText?.text = "↷ تکرار انجام شد"
+        } else {
+            ic.performContextMenuAction(android.R.id.redo)
+        }
+    }
+
+    private fun refreshConnectivityStatus() {
+        val mode = prefs.voiceMode
+        serviceScope.launch {
+            val statusMsg = if (mode.isLiveStreaming) {
+                val ok = GeminiApiClient.checkGoogleServerReachable()
+                if (ok) "🟢 گفتار گوگل آماده" else "🔴 بدون اتصال به اینترنت"
+            } else {
+                val ok = GeminiApiClient.checkApiReachable(prefs.apiKey, prefs.baseUrl)
+                if (ok) "🟢 API متصل" else "🔴 API قطع • از «⚡ زنده» استفاده کنید"
+            }
+            lastConnectionStatusText = statusMsg
+            if (!recorder.isRecording && !isLiveListening && !isProcessingVoice) {
+                val hasSelection = !currentInputConnection?.getSelectedText(0).isNullOrEmpty()
+                if (!hasSelection) {
+                    statusText?.text = statusMsg
+                }
+            }
         }
     }
 

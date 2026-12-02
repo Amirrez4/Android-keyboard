@@ -16,16 +16,25 @@ import kotlin.math.sqrt
 
 /**
  * Records 16kHz 16-bit mono PCM audio and wraps it as WAV.
- * Supports both single-shot recording and live VAD-aware chunked streaming.
+ * Tracks peak amplitude and duration to prevent sending silence/noise to Gemini.
  */
 class AudioRecorderHelper {
 
     private var audioRecord: AudioRecord? = null
     private var recordingJob: Job? = null
     private val pcmStream = ByteArrayOutputStream()
+    private var startTimeMs: Long = 0L
 
     @Volatile
     var isRecording: Boolean = false
+        private set
+
+    @Volatile
+    var lastMaxRms: Int = 0
+        private set
+
+    @Volatile
+    var lastDurationMs: Long = 0L
         private set
 
     @SuppressLint("MissingPermission")
@@ -65,53 +74,22 @@ class AudioRecorderHelper {
 
         synchronized(pcmStream) { pcmStream.reset() }
         audioRecord = recorder
+        lastMaxRms = 0
+        lastDurationMs = 0L
+        startTimeMs = System.currentTimeMillis()
         isRecording = true
         recorder.startRecording()
 
         recordingJob = scope.launch(Dispatchers.IO) {
             val buffer = ByteArray(bufferSize)
-            var speechDetectedInChunk = false
-            var silenceMs = 0L
-            var chunkStartMs = System.currentTimeMillis()
-            val bytesPerMs = (SAMPLE_RATE * CHANNELS * (BITS_PER_SAMPLE / 8)) / 1000.0
-
             while (isActive && isRecording) {
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     val rms = computeRms(buffer, read)
+                    if (rms > lastMaxRms) lastMaxRms = rms
                     onAmplitude(rms)
-
                     synchronized(pcmStream) {
                         pcmStream.write(buffer, 0, read)
-                    }
-
-                    if (liveChunkCallback != null) {
-                        val frameMs = (read / bytesPerMs).toLong()
-                        if (rms >= SPEECH_RMS_THRESHOLD) {
-                            speechDetectedInChunk = true
-                            silenceMs = 0L
-                        } else if (speechDetectedInChunk) {
-                            silenceMs += frameMs
-                        }
-
-                        val elapsedMs = System.currentTimeMillis() - chunkStartMs
-                        val shouldFlush =
-                            (speechDetectedInChunk && silenceMs >= PAUSE_FLUSH_MS && elapsedMs >= MIN_CHUNK_MS) ||
-                                (speechDetectedInChunk && elapsedMs >= MAX_LIVE_CHUNK_MS)
-
-                        if (shouldFlush) {
-                            val chunkPcm = synchronized(pcmStream) {
-                                val bytes = pcmStream.toByteArray()
-                                pcmStream.reset()
-                                bytes
-                            }
-                            speechDetectedInChunk = false
-                            silenceMs = 0L
-                            chunkStartMs = System.currentTimeMillis()
-                            if (chunkPcm.size > 3200) {
-                                liveChunkCallback(wrapPcmAsWav(chunkPcm))
-                            }
-                        }
                     }
                 }
             }
@@ -121,6 +99,7 @@ class AudioRecorderHelper {
 
     fun stopAndGetWav(): ByteArray {
         isRecording = false
+        lastDurationMs = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L)
         recordingJob?.cancel()
         recordingJob = null
 
@@ -133,8 +112,12 @@ class AudioRecorderHelper {
             pcmStream.reset()
             bytes
         }
-        if (pcmData.size < 1600) return ByteArray(0)
+        if (pcmData.size < 3200) return ByteArray(0)
         return wrapPcmAsWav(pcmData)
+    }
+
+    fun hasValidSpeech(): Boolean {
+        return lastDurationMs >= 350L && lastMaxRms >= MIN_SPEECH_RMS
     }
 
     fun cancel() {
@@ -191,9 +174,6 @@ class AudioRecorderHelper {
         private const val BITS_PER_SAMPLE = 16
         private const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         private const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
-        private const val SPEECH_RMS_THRESHOLD = 450
-        private const val PAUSE_FLUSH_MS = 850L
-        private const val MIN_CHUNK_MS = 1200L
-        private const val MAX_LIVE_CHUNK_MS = 5000L
+        private const val MIN_SPEECH_RMS = 260
     }
 }

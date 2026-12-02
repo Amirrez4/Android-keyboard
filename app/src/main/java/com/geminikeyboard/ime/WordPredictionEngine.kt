@@ -149,4 +149,43 @@ object WordPredictionEngine {
         }
         return result.take(3)
     }
+
+    fun spellCorrect(
+        word: String,
+        isPersian: Boolean,
+        prefs: PrefsManager
+    ): List<String> {
+        val q = word.trim().lowercase()
+        if (q.length < 2) return emptyList()
+        val vocab = (prefs.getUserLearnedWords() + if (isPersian) persianCommonWords else englishCommonWords).distinct()
+        if (vocab.any { it.lowercase() == q }) return emptyList()
+
+        val scored = ArrayList<Pair<String, Int>>()
+        for (candidate in vocab) {
+            val c = candidate.lowercase()
+            if (kotlin.math.abs(c.length - q.length) > 2) continue
+            val dist = levenshtein(q, c)
+            val maxDist = if (q.length <= 3) 1 else 2
+            if (dist in 1..maxDist) {
+                scored.add(candidate to dist)
+            }
+        }
+        return scored.sortedBy { it.second }.take(3).map { it.first }
+    }
+
+    private fun levenshtein(a: String, b: String): Int {
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]
+            dp[0] = i
+            for (j in 1..b.length) {
+                val temp = dp[j]
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+                prev = temp
+            }
+        }
+        return dp[b.length]
+    }
+
 }

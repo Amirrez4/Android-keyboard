@@ -17,6 +17,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -89,13 +90,12 @@ class SettingsActivity : AppCompatActivity() {
             background = roundedGradient(intArrayOf(Color.rgb(32, 54, 105), Color.rgb(75, 58, 150)), 26)
         }
         val brandRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val logo = TextView(this).apply {
-            text = "✦"
-            textSize = 25f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = rounded(Color.WHITE, 16, 38)
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(12) }
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher_foreground)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = rounded(Color.argb(55, 255, 255, 255), 16, Color.argb(95, 255, 255, 255))
+            layoutParams = LinearLayout.LayoutParams(dp(50), dp(50)).apply { marginStart = dp(12) }
         }
         brandRow.addView(logo)
         val brandText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -106,7 +106,7 @@ class SettingsActivity : AppCompatActivity() {
         hero.addView(text("تجربه تایپ فارسی و انگلیسی، با قدرت Gemini", 13, Color.rgb(228, 232, 255), false).apply {
             setPadding(0, dp(18), 0, dp(12))
         })
-        hero.addView(text("نسخه ۲.۰  •  صوت، تصویر و تایپ هوشمند", 11, Color.rgb(208, 218, 255), false))
+        hero.addView(text("نسخه ۲.۲  •  صوت، تصویر، کلیپ‌بورد و هوش مصنوعی", 11, Color.rgb(208, 218, 255), false))
         content.addView(hero, matchWrap().apply { bottomMargin = dp(22) })
 
         // Activation
@@ -129,8 +129,11 @@ class SettingsActivity : AppCompatActivity() {
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.showInputMethodPicker()
         })
-        permissionBody.addView(secondaryButton("ابزار استخراج متن از تصویر", "▧") {
+        permissionBody.addView(secondaryButton("ابزار استخراج متن از تصویر", "📷") {
             startActivity(Intent(this, OcrActivity::class.java))
+        })
+        permissionBody.addView(secondaryButton("مدیریت کلیپ‌بورد اختصاصی و پین‌ها", "📋") {
+            startActivity(Intent(this, ClipboardActivity::class.java))
         })
         permissionCard.addView(permissionBody)
         content.addView(permissionCard)
@@ -223,7 +226,27 @@ class SettingsActivity : AppCompatActivity() {
         behaviorBody.addView(divider())
         behaviorBody.addView(switchRow("بازگشت خودکار به کیبورد قبلی", "پس از پایان تایپ صوتی", prefs.autoSwitchBackAfterVoice) { prefs.autoSwitchBackAfterVoice = it })
         behaviorBody.addView(divider())
+        behaviorBody.addView(switchRow("پیشنهاد کلمه بعدی و اصلاح املا", "پیشنهاد خودکار هنگام تایپ و اصلاح کلمات غلط", prefs.wordPredictionsEnabled) { prefs.wordPredictionsEnabled = it })
+        behaviorBody.addView(divider())
         behaviorBody.addView(switchRow("بازخورد لرزشی کلیدها", "لرزش ملایم هنگام لمس", prefs.hapticFeedback) { prefs.hapticFeedback = it })
+        behaviorBody.addView(divider())
+        behaviorBody.addView(fieldLabel("تعداد کپی‌های نگهداری‌شده در کلیپ‌بورد").apply { setPadding(0, dp(10), 0, dp(6)) })
+        val clipCounts = listOf(5, 10, 15, 20, 30, 50)
+        val clipSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, clipCounts.map { "$it مورد اخیر (غیر از پین‌شده‌ها)" })
+            background = rounded(SURFACE_ALT, 12, 0)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            val idx = clipCounts.indexOf(prefs.clipboardMaxItems)
+            setSelection(if (idx >= 0) idx else 1)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                    prefs.clipboardMaxItems = clipCounts[pos]
+                    ClipboardStore(this@SettingsActivity).trimToLimit()
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        }
+        behaviorBody.addView(clipSpinner, matchWrap().apply { bottomMargin = dp(4) })
         behaviorCard.addView(behaviorBody)
         content.addView(behaviorCard)
 

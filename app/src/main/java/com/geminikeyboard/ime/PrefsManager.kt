@@ -15,7 +15,7 @@ enum class AiVoiceMode(
     PROMPT_ENGINEER("prompt", "✨ پرامپت", "پرامپت‌نویسی حرفه‌ای هوش مصنوعی"),
     FORMAL("formal", "📜 رسمی", "تبدیل محاوره به نامه رسمی اداری"),
     FUN("fun", "🎉 صمیمی", "صمیمی و شاد با ایموجی و لحن جذاب"),
-    TRANSLATE_EN("translate_en", "🌐 ترجمه", "ترجمه هم‌زمان گفتار به انگلیسی"),
+    TRANSLATE_EN("translate_en", "🌐 ترجمه", "ترجمه دقیق و طبیعی به انگلیسی"),
     BULLETS("bullets", "📋 خلاصه", "ساختاردهی به صورت بولت‌پوینت"),
     CUSTOM("custom", "✍️ دلخواه", "پرامپت دلخواه شما");
 
@@ -69,9 +69,17 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean(KEY_GESTURE_TYPING, true)
         set(value) = prefs.edit().putBoolean(KEY_GESTURE_TYPING, value).apply()
 
+    var wordPredictionsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WORD_PREDICTIONS, true)
+        set(value) = prefs.edit().putBoolean(KEY_WORD_PREDICTIONS, value).apply()
+
     var enterAlwaysNewlineInChats: Boolean
         get() = prefs.getBoolean(KEY_ENTER_NEWLINE, true)
         set(value) = prefs.edit().putBoolean(KEY_ENTER_NEWLINE, value).apply()
+
+    var clipboardMaxItems: Int
+        get() = prefs.getInt(KEY_CLIPBOARD_MAX, 10).coerceIn(3, 50)
+        set(value) = prefs.edit().putInt(KEY_CLIPBOARD_MAX, value.coerceIn(3, 50)).apply()
 
     var pendingOcrText: String?
         get() = prefs.getString(KEY_PENDING_OCR, null)
@@ -143,8 +151,8 @@ class PrefsManager(context: Context) {
     }
 
     fun resolvePrompt(mode: AiVoiceMode = voiceMode): String {
-        return when (mode) {
-            AiVoiceMode.LIVE -> DEFAULT_LIVE_PROMPT
+        val core = when (mode) {
+            AiVoiceMode.LIVE -> DEFAULT_STANDARD_PROMPT
             AiVoiceMode.STANDARD -> DEFAULT_STANDARD_PROMPT
             AiVoiceMode.TYPING_ASSISTANT -> DEFAULT_TYPING_ASSISTANT_PROMPT
             AiVoiceMode.PROMPT_ENGINEER -> DEFAULT_PROMPT_ENGINEER
@@ -153,6 +161,28 @@ class PrefsManager(context: Context) {
             AiVoiceMode.TRANSLATE_EN -> DEFAULT_TRANSLATE_EN_PROMPT
             AiVoiceMode.BULLETS -> DEFAULT_BULLETS_PROMPT
             AiVoiceMode.CUSTOM -> customPrompt.ifBlank { DEFAULT_STANDARD_PROMPT }
+        }
+        return "$core $NO_SPEECH_RULE"
+    }
+
+    fun resolveTextTransformPrompt(mode: AiVoiceMode): String {
+        return when (mode) {
+            AiVoiceMode.LIVE, AiVoiceMode.STANDARD ->
+                "Proofread and polish the following text cleanly: fix spelling, Persian half-spaces (ZWNJ), and punctuation without changing the meaning or tone. Output ONLY the polished text."
+            AiVoiceMode.TYPING_ASSISTANT ->
+                "The user wrote a casual description of what message they want to send and to whom. Do NOT repeat their description. Write ONLY the ready-to-send message in natural, emotionally appropriate Persian (or English if input is English) matching the relationship and intent."
+            AiVoiceMode.PROMPT_ENGINEER ->
+                "Transform the user's rough request below into a clear, structured, high-impact engineered AI prompt (role, objective, constraints, output format) in the same language. Do NOT answer the request. Output ONLY the ready-to-paste prompt."
+            AiVoiceMode.FORMAL ->
+                "Rewrite the following text into a polite, formal, well-structured official/administrative Persian message (با رعایت نیم‌فاصله و ساختار رسمی و محترمانه). Preserve all facts, names, and dates. Output ONLY the rewritten text."
+            AiVoiceMode.FUN ->
+                "Rewrite the following text with a warm, friendly, cheerful tone by adding well-matched emojis and expressive punctuation based on its meaning, without changing the core message. Output ONLY the enhanced text."
+            AiVoiceMode.TRANSLATE_EN ->
+                "First mentally fix any incomplete phrasing, typos, or colloquial ambiguities in the input text so no word is mistranslated. Then translate it into natural, clear English. IMPORTANT: Do NOT translate proper nouns, personal names, brand names, or technical identifiers (transliterate them naturally if needed). Output ONLY the final English translation."
+            AiVoiceMode.BULLETS ->
+                "Organize the following text into concise, clean bullet points in the same language, preserving all key information. Output ONLY the bulleted list."
+            AiVoiceMode.CUSTOM ->
+                customPrompt.ifBlank { "Improve and polish the following text. Output ONLY the result." }
         }
     }
 
@@ -166,7 +196,9 @@ class PrefsManager(context: Context) {
         private const val KEY_AUTO_SWITCH_BACK = "auto_switch_back"
         private const val KEY_HAPTIC = "haptic_feedback"
         private const val KEY_GESTURE_TYPING = "gesture_typing"
+        private const val KEY_WORD_PREDICTIONS = "word_predictions_enabled"
         private const val KEY_ENTER_NEWLINE = "enter_newline_chats"
+        private const val KEY_CLIPBOARD_MAX = "clipboard_max_items"
         private const val KEY_PENDING_OCR = "pending_ocr_text"
         private const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val KEY_LEARNED_WORDS = "learned_words"
@@ -182,10 +214,8 @@ class PrefsManager(context: Context) {
             "gemini-3.5-transcribe"
         )
 
-        const val DEFAULT_LIVE_PROMPT =
-            "Transcribe this short speech segment accurately in its spoken language (Persian/English). " +
-            "Use proper Persian half-spaces (ZWNJ). If there is only silence or background noise with no speech, return an empty string. " +
-            "Output ONLY the transcribed words with no quotes or explanations."
+        private const val NO_SPEECH_RULE =
+            "CRITICAL: If the audio contains only silence, breathing, static, or unintelligible background noise with no clear spoken words, output EXACTLY [NO_SPEECH] and nothing else. Never invent or guess random text."
 
         const val DEFAULT_STANDARD_PROMPT =
             "Transcribe this audio accurately. Support Persian (Farsi) and English seamlessly, including mixed Persian-English technical terms. " +
@@ -215,7 +245,9 @@ class PrefsManager(context: Context) {
             "Keep the user's original language (Persian/English) and meaning intact without overdoing it. Output ONLY the enhanced message."
 
         const val DEFAULT_TRANSLATE_EN_PROMPT =
-            "Listen to this audio and translate it into natural, clear English. " +
+            "Listen carefully to this audio. First mentally reconstruct and fix any incomplete sentences, speech slips, or colloquial phrasing so that no word is left half-translated or mistranslated. " +
+            "Then translate the complete meaning into natural, clear English. " +
+            "IMPORTANT: Do NOT translate proper nouns, personal names, brand names, place names, or technical terms that should remain as names (transliterate them naturally into English spelling instead of translating their literal meaning). " +
             "Output ONLY the final English text with no explanations or quotes."
 
         const val DEFAULT_BULLETS_PROMPT =

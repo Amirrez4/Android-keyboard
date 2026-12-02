@@ -33,6 +33,12 @@
         </activity>
 
         <activity
+            android:name=".ClipboardActivity"
+            android:exported="false"
+            android:label="مدیریت کلیپ‌بورد"
+            android:theme="@style/Theme.GeminiKeyboard" />
+
+        <activity
             android:name=".OcrActivity"
             android:exported="false"
             android:label="استخراج متن از تصویر (Gemini OCR)"
